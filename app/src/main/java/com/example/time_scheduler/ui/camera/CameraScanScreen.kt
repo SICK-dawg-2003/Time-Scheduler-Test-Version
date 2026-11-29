@@ -4,23 +4,28 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,18 +45,24 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FlashOff
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -67,6 +78,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -89,6 +102,7 @@ import java.util.concurrent.Executors
 @Composable
 fun CameraScanScreen(
     viewModel: ScheduleViewModel,
+    onOpenDrawer: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -131,9 +145,9 @@ fun CameraScanScreen(
         }
         viewModel.processVisionTextHierarchy(visionText)
         if (viewModel.scannedCandidateTasks.value.isEmpty()) {
-            Toast.makeText(context, "No valid schedule times found in image.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Invalid Schedule Time", Toast.LENGTH_SHORT).show()
         } else {
-            Toast.makeText(context, "Schedule extracted successfully!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Schedule Extracted", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -198,194 +212,353 @@ fun CameraScanScreen(
 
     var editingCandidateTask by remember { mutableStateOf<TaskItem?>(null) }
     var imageCaptureRef by remember { mutableStateOf<ImageCapture?>(null) }
+    var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var isFlashOn by remember { mutableStateOf(false) }
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
+
+    val launchDocScanner: () -> Unit = {
+        val activity = context as? Activity
+        if (activity != null) {
+            docScanner.getStartScanIntent(activity)
+                .addOnSuccessListener { intentSender ->
+                    docScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                }
+                .addOnFailureListener { e ->
+                    Toast.makeText(context, "Doc scanner unavailable: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
+        } else {
+            Toast.makeText(context, "Unable to launch document scanner", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // Camera Viewfinder Box
+        // 1. Camera Viewfinder Area (Shrinks proportionally when candidate tasks are open for review)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
+                .weight(if (candidateTasks.isNotEmpty()) 0.42f else 1f)
                 .background(Color.Black),
             contentAlignment = Alignment.Center
         ) {
             if (hasCameraPermission) {
                 CameraPreviewWithCapture(
                     onImageCaptureCreated = { imageCaptureRef = it },
+                    onCameraCreated = { cameraRef = it },
                     onError = { e ->
                         Toast.makeText(context, "Camera capture failed: ${e.message}", Toast.LENGTH_SHORT).show()
                     }
                 )
 
-                // Scanner Reticle Overlay
-                Box(
-                    modifier = Modifier
-                        .size(300.dp, 200.dp)
-                        .border(
-                            width = 2.dp,
-                            color = MaterialTheme.colorScheme.primary,
-                            shape = RoundedCornerShape(16.dp)
-                        )
-                )
-
-                // Top Instruction Banner
-                Column(
+                // Top Overlay Bar: [☰ Drawer]  [Scanner Title Pill]  [⚡ Flash Toggle]
+                Row(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Surface(
-                        color = Color.Black.copy(alpha = 0.7f),
-                        shape = RoundedCornerShape(20.dp)
+                        color = Color.Black.copy(alpha = 0.6f),
+                        shape = CircleShape
+                    ) {
+                        IconButton(
+                            onClick = onOpenDrawer,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Menu,
+                                contentDescription = "Open Side Panel",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.6f),
+                        shape = CircleShape
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Default.DocumentScanner,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Use Doc Scanner AI for printed sheets or capture clearly",
+                                text = "Schedule Scanner",
                                 color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.6f),
+                        shape = CircleShape
+                    ) {
+                        IconButton(
+                            onClick = {
+                                val cam = cameraRef
+                                if (cam != null && cam.cameraInfo.hasFlashUnit()) {
+                                    isFlashOn = !isFlashOn
+                                    cam.cameraControl.enableTorch(isFlashOn)
+                                } else {
+                                    Toast.makeText(context, "Flash unavailable on this camera", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isFlashOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
+                                contentDescription = "Toggle Flash",
+                                tint = if (isFlashOn) Color(0xFFFFD54F) else Color.White,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
                 }
 
-                // Shutter / Capture Button at bottom of camera viewfinder
-                FloatingActionButton(
-                    onClick = {
-                        imageCaptureRef?.let { imageCapture ->
-                            Toast.makeText(context, "Capturing high-clarity frame...", Toast.LENGTH_SHORT).show()
-                            takePhotoAndRecognizeText(
-                                imageCapture = imageCapture,
-                                executor = cameraExecutor,
-                                textRecognizer = textRecognizer,
-                                onVisionTextExtracted = { visionText ->
-                                    handleVisionTextResult(visionText)
-                                },
-                                onError = { e ->
-                                    Toast.makeText(context, "Error scanning text: ${e.message}", Toast.LENGTH_SHORT).show()
-                                }
+                // Viewfinder Framing Guide (Hidden when review sheet expands)
+                if (candidateTasks.isEmpty()) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 24.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .border(
+                                    width = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                    shape = RoundedCornerShape(18.dp)
+                                )
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = "Align timetable inside frame • Tap screen to focus",
+                                color = Color.White.copy(alpha = 0.9f),
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                             )
-                        } ?: Toast.makeText(context, "Camera is still initializing...", Toast.LENGTH_SHORT).show()
-                    },
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 24.dp)
-                        .size(72.dp),
-                    shape = CircleShape,
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Camera,
-                        contentDescription = "Capture & Scan Text",
-                        modifier = Modifier.size(36.dp)
-                    )
+                        }
+                    }
                 }
 
-            } else {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(24.dp)
+                // Bottom Camera Control Bar: [Gallery]   (( Shutter ))   [Doc AI]
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 28.dp, vertical = 18.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.CameraAlt,
-                        contentDescription = "Camera Permission",
-                        tint = Color.White,
-                        modifier = Modifier.size(48.dp)
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(
-                        text = "Camera Permission Required",
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Grant camera access to scan physical schedules, printed timetables, and notes.",
-                        color = Color.LightGray,
-                        fontSize = 13.sp
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }) {
-                        Text("Grant Camera Permission")
+                    // Gallery Upload Button
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.65f),
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                        ) {
+                            IconButton(
+                                onClick = { galleryLauncher.launch("image/*") },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Image,
+                                    contentDescription = "Upload Image",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Gallery",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
+                    // Primary Capture Shutter Button with Outer Ring
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(76.dp)
+                            .border(3.dp, Color.White, CircleShape)
+                            .padding(5.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                            .clickable {
+                                imageCaptureRef?.let { imageCapture ->
+                                    Toast.makeText(context, "Capturing frame...", Toast.LENGTH_SHORT).show()
+                                    takePhotoAndRecognizeText(
+                                        imageCapture = imageCapture,
+                                        executor = cameraExecutor,
+                                        textRecognizer = textRecognizer,
+                                        onVisionTextExtracted = { visionText ->
+                                            handleVisionTextResult(visionText)
+                                        },
+                                        onError = { e ->
+                                            Toast.makeText(context, "Error scanning text: ${e.message}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
+                                } ?: Toast.makeText(context, "Camera is still initializing...", Toast.LENGTH_SHORT).show()
+                            }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Camera,
+                            contentDescription = "Capture & Scan Text",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+
+                    // ML Kit Doc Scanner AI Button
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f),
+                            shape = CircleShape
+                        ) {
+                            IconButton(
+                                onClick = launchDocScanner,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = "Doc Scanner AI",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Doc AI",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            } else {
+                // Permission Denied / Prompt State (with top-left drawer button)
+                Box(modifier = Modifier.fillMaxSize()) {
+                    IconButton(
+                        onClick = onOpenDrawer,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Menu,
+                            contentDescription = "Open Side Panel",
+                            tint = Color.White
+                        )
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CameraAlt,
+                            contentDescription = "Camera Permission",
+                            tint = Color.White,
+                            modifier = Modifier.size(48.dp)
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = "Camera Permission Required",
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Grant camera access to capture schedules, or import an existing timetable photo below.",
+                            color = Color.LightGray,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }) {
+                            Text("Grant Camera Permission")
+                        }
                     }
                 }
             }
         }
 
-        // Action Controls & Detected Candidate Tasks Bar
+        // 2. Bottom Sheet Panel: Quick Tools & Scanned Tasks Review
         Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surface,
+            modifier = if (candidateTasks.isNotEmpty()) {
+                Modifier
+                    .fillMaxWidth()
+                    .weight(0.58f)
+            } else {
+                Modifier.fillMaxWidth()
+            },
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
             tonalElevation = 4.dp
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "AI Text Recognition & Scanner",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                // Drag Handle Pill
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.outlineVariant)
+                )
 
+                Spacer(modifier = Modifier.height(10.dp))
+
+                if (candidateTasks.isEmpty()) {
+                    // Compact Quick-Import Tools Bar when idle
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Button(
-                            onClick = {
-                                val activity = context as? Activity
-                                if (activity != null) {
-                                    docScanner.getStartScanIntent(activity)
-                                        .addOnSuccessListener { intentSender ->
-                                            docScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
-                                        }
-                                        .addOnFailureListener { e ->
-                                            Toast.makeText(context, "Doc scanner unavailable: ${e.message}", Toast.LENGTH_SHORT).show()
-                                        }
-                                } else {
-                                    Toast.makeText(context, "Unable to launch document scanner", Toast.LENGTH_SHORT).show()
-                                }
-                            }
+                        FilledTonalButton(
+                            onClick = launchDocScanner,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = "ML Kit Document Scanner",
-                                modifier = Modifier.size(14.dp)
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Doc Scanner AI", fontSize = 11.sp)
-                        }
-
-                        OutlinedButton(
-                            onClick = { galleryLauncher.launch("image/*") }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Image,
-                                contentDescription = "Upload Image",
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Upload Image", fontSize = 11.sp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Auto-Crop Scan", fontSize = 12.sp, maxLines = 1)
                         }
 
                         OutlinedButton(
@@ -430,46 +603,83 @@ fun CameraScanScreen(
                                 """.trimIndent()
                                 viewModel.processScannedImageText(sampleText)
                                 Toast.makeText(context, "Loaded Daily Schedule sample scan!", Toast.LENGTH_SHORT).show()
-                            }
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Schedule,
-                                contentDescription = "Sample Scan",
-                                modifier = Modifier.size(14.dp)
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Simulate Sample", fontSize = 11.sp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Sample Scan", fontSize = 12.sp, maxLines = 1)
                         }
                     }
-                }
+                } else {
+                    // Header with Select All / Deselect All
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "Extracted Schedule (${candidateTasks.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Tap any item to edit before importing",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
 
-                // Extracted Candidate Tasks Preview & Import
-                if (candidateTasks.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Recognized ${candidateTasks.size} Tasks (Tap any task to edit Title, Category, or Notes):",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
+                        TextButton(
+                            onClick = {
+                                if (selectedTasks.size == candidateTasks.size) {
+                                    selectedTasks.clear()
+                                } else {
+                                    selectedTasks.clear()
+                                    selectedTasks.addAll(candidateTasks)
+                                }
+                            }
+                        ) {
+                            Text(
+                                text = if (selectedTasks.size == candidateTasks.size) "Deselect All" else "Select All",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.padding(vertical = 4.dp)
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
 
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(180.dp)
+                            .weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(candidateTasks) { task ->
                             val isChecked = selectedTasks.contains(task)
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
                                     .clickable { editingCandidateTask = task },
                                 colors = CardDefaults.cardColors(
-                                    containerColor = task.category.color.copy(alpha = 0.15f)
+                                    containerColor = MaterialTheme.colorScheme.surface
                                 ),
-                                shape = RoundedCornerShape(10.dp)
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (isChecked) task.category.color.copy(alpha = 0.6f)
+                                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                ),
+                                shape = RoundedCornerShape(12.dp)
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -483,12 +693,11 @@ fun CameraScanScreen(
                                             if (checked) selectedTasks.add(task) else selectedTasks.remove(task)
                                         }
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(10.dp)
+                                                    .size(8.dp)
                                                     .clip(CircleShape)
                                                     .background(task.category.color)
                                             )
@@ -497,66 +706,85 @@ fun CameraScanScreen(
                                                 text = task.title,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 13.sp,
-                                                color = MaterialTheme.colorScheme.onSurface
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(1f, fill = false)
                                             )
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Surface(
-                                                color = task.category.color.copy(alpha = 0.3f),
+                                                color = task.category.color.copy(alpha = 0.2f),
                                                 shape = RoundedCornerShape(4.dp)
                                             ) {
                                                 Text(
                                                     text = task.category.displayName,
                                                     fontSize = 9.sp,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                                                     color = MaterialTheme.colorScheme.onSurface
                                                 )
                                             }
                                         }
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
-                                            text = "Note: ${task.description}",
+                                            text = task.formattedTimeString,
                                             fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Text(
-                                            text = "Time: ${task.formattedTimeString}",
-                                            fontSize = 10.sp,
                                             color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.Medium
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        if (task.description.isNotBlank()) {
+                                            Text(
+                                                text = task.description,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { editingCandidateTask = task },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = "Edit Task",
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.primary
                                         )
                                     }
-                                    Icon(
-                                        imageVector = Icons.Default.Edit,
-                                        contentDescription = "Edit Task",
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
                                 }
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedButton(onClick = { viewModel.clearScannedCandidates() }) {
+                        OutlinedButton(
+                            onClick = { viewModel.clearScannedCandidates() },
+                            modifier = Modifier.weight(0.35f)
+                        ) {
                             Text("Clear")
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
                         Button(
                             onClick = {
                                 viewModel.confirmImportScannedTasks(selectedTasks)
-                                Toast.makeText(context, "Successfully imported ${selectedTasks.size} tasks to calendar!", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    "Successfully imported ${selectedTasks.size} tasks to calendar!",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             },
-                            enabled = selectedTasks.isNotEmpty()
+                            enabled = selectedTasks.isNotEmpty(),
+                            modifier = Modifier.weight(0.65f)
                         ) {
                             Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Import ${selectedTasks.size} Tasks to Calendar")
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Import (${selectedTasks.size})", maxLines = 1)
                         }
                     }
                 }
@@ -585,9 +813,11 @@ fun CameraScanScreen(
     }
 }
 
+@SuppressLint("ClickableViewAccessibility")
 @Composable
 fun CameraPreviewWithCapture(
     onImageCaptureCreated: (ImageCapture) -> Unit,
+    onCameraCreated: (Camera) -> Unit = {},
     onError: (Exception) -> Unit
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -612,12 +842,23 @@ fun CameraPreviewWithCapture(
 
                 try {
                     cameraProvider.unbindAll()
-                    cameraProvider.bindToLifecycle(
+                    val camera = cameraProvider.bindToLifecycle(
                         lifecycleOwner,
                         CameraSelector.DEFAULT_BACK_CAMERA,
                         preview,
                         imageCapture
                     )
+                    onCameraCreated(camera)
+
+                    // Tap-to-focus support on the camera viewfinder
+                    previewView.setOnTouchListener { _, event ->
+                        if (event.action == MotionEvent.ACTION_UP) {
+                            val meteringPoint = previewView.meteringPointFactory.createPoint(event.x, event.y)
+                            val action = FocusMeteringAction.Builder(meteringPoint).build()
+                            camera.cameraControl.startFocusAndMetering(action)
+                        }
+                        true
+                    }
                 } catch (e: Exception) {
                     onError(e)
                 }

@@ -355,7 +355,10 @@ fun MainAppNavigation(
                         onToggleDarkMode = onToggleDarkMode,
                         onOpenDrawer = { coroutineScope.launch { drawerState.open() } }
                     )
-                    AppDestination.SCANNER -> CameraScanScreen(viewModel = viewModel)
+                    AppDestination.SCANNER -> CameraScanScreen(
+                        viewModel = viewModel,
+                        onOpenDrawer = { coroutineScope.launch { drawerState.open() } }
+                    )
                 }
             }
         }
