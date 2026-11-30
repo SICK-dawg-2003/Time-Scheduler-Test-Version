@@ -39,6 +39,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -98,12 +99,12 @@ fun MainAppNavigation(
     var currentDestination by rememberSaveable { mutableStateOf(initialDestination) }
     var currentViewMode by rememberSaveable { mutableStateOf(initialViewMode) }
 
-    // Google Account & Sync Profile State
+    // Google Play Account & Live Cloud Sync State
+    val syncStatusLabel by viewModel.syncStatus.collectAsState()
     var accountsList by remember { mutableStateOf(AccountPrefsManager.loadAccounts(context)) }
     var activeAccount by remember {
         mutableStateOf(AccountPrefsManager.getActiveAccount(context, accountsList))
     }
-    var lastSyncLabel by remember { mutableStateOf(AccountPrefsManager.getLastSyncTime(context)) }
     var isAccountSwitcherOpen by remember { mutableStateOf(false) }
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -314,7 +315,7 @@ fun MainAppNavigation(
                         }
                     }
 
-                    // 4. Bottom Pinned Google Account Profile Footer
+                    // 4. Bottom Pinned Google Play Account Profile Footer
                     HorizontalDivider(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                         modifier = Modifier.padding(vertical = 8.dp)
@@ -322,7 +323,7 @@ fun MainAppNavigation(
 
                     DrawerProfileFooter(
                         activeAccount = activeAccount,
-                        lastSyncLabel = lastSyncLabel,
+                        syncStatusLabel = syncStatusLabel,
                         onClick = {
                             accountsList = AccountPrefsManager.loadAccounts(context)
                             isAccountSwitcherOpen = true
@@ -368,21 +369,23 @@ fun MainAppNavigation(
         AccountSwitcherDialog(
             accounts = accountsList,
             activeAccount = activeAccount,
+            syncStatusLabel = syncStatusLabel,
             onDismiss = { isAccountSwitcherOpen = false },
-            onSelectAccount = { chosen ->
-                AccountPrefsManager.setActiveAccount(context, chosen.email)
-                activeAccount = chosen
-                lastSyncLabel = AccountPrefsManager.getLastSyncTime(context)
+            onAccountAuthenticated = { authenticatedAccount ->
+                val updated = AccountPrefsManager.loadAccounts(context)
+                accountsList = updated
+                activeAccount = authenticatedAccount
+                viewModel.restartCloudSync()
             },
-            onAddAccount = { name, email ->
-                val updatedList = AccountPrefsManager.addLocalAccount(context, name, email)
-                accountsList = updatedList
-                activeAccount = AccountPrefsManager.getActiveAccount(context, updatedList)
-                lastSyncLabel = AccountPrefsManager.getLastSyncTime(context)
+            onSignedOut = {
+                val updated = AccountPrefsManager.loadAccounts(context)
+                accountsList = updated
+                activeAccount = null
+                viewModel.restartCloudSync()
             },
             onSyncNow = {
-                AccountPrefsManager.setActiveAccount(context, activeAccount.email)
-                lastSyncLabel = AccountPrefsManager.getLastSyncTime(context)
+                AccountPrefsManager.recordSyncTimestamp(context)
+                viewModel.syncNow()
             }
         )
     }

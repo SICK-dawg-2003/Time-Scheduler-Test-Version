@@ -12,7 +12,20 @@
           "package_name": "com.example.time_scheduler"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "484485263977-02qvo72ej6ruaj9dk7kpjaerc8j4745v.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.time_scheduler",
+            "certificate_hash": "f11a3bb172e63fbf82c8f195a5391d9ea4722f68"
+          }
+        },
+        {
+          "client_id": "484485263977-0c8j9vcqqsk57ghudfva52tk6ibqatbq.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyAer0kM2YvC4MVQbQz1s4A_0Phvq19J5as"
@@ -20,7 +33,12 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "484485263977-0c8j9vcqqsk57ghudfva52tk6ibqatbq.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }

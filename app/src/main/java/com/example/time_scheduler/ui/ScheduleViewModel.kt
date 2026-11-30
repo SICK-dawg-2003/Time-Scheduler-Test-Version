@@ -28,6 +28,7 @@ class ScheduleViewModel @JvmOverloads constructor(
     val allTasks: StateFlow<List<TaskItem>> = repository.tasks
     val conflicts: StateFlow<List<ScheduleConflict>> = repository.conflicts
     val selectedCategoryFilter: StateFlow<Category?> = repository.selectedCategoryFilter
+    val syncStatus: StateFlow<String> = repository.syncStatus
 
     private val _scannedCandidateTasks = MutableStateFlow<List<TaskItem>>(emptyList())
     val scannedCandidateTasks: StateFlow<List<TaskItem>> = _scannedCandidateTasks.asStateFlow()
@@ -63,6 +64,14 @@ class ScheduleViewModel @JvmOverloads constructor(
         repository.handleDragAndDropReorder(draggedTask, newStartTime)
     }
 
+    fun syncNow() {
+        repository.forceSyncNow()
+    }
+
+    fun restartCloudSync() {
+        repository.startFirestoreSync()
+    }
+
     fun processScannedImageText(rawText: String) {
         _isScanning.value = true
         val candidates = textParser.parseScannedText(rawText, selectedDate.value)
@@ -82,10 +91,6 @@ class ScheduleViewModel @JvmOverloads constructor(
         _scannedCandidateTasks.value = emptyList()
     }
 
-    /**
-     * Maps each scanned task's DayOfWeek (e.g., Mon, Wed, Fri, Sat) onto the chosen target week
-     * (Sunday–Saturday cycle) and optionally repeats it every week for a semester.
-     */
     fun confirmImportScannedTasksWithRecurrence(
         tasksToImport: List<TaskItem>,
         targetWeekReferenceDate: LocalDate,

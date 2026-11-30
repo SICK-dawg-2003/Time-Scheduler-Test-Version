@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 
 class ScheduleRepository(context: Context? = null) {
 
@@ -25,6 +26,7 @@ class ScheduleRepository(context: Context? = null) {
     private val firestore: FirebaseFirestore by lazy { FirebaseFirestore.getInstance() }
     private val auth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
     private var snapshotListener: ListenerRegistration? = null
+    private var activeUid: String? = null
 
     private val _selectedDate = MutableStateFlow(LocalDate.now())
     val selectedDate: StateFlow<LocalDate> = _selectedDate.asStateFlow()
@@ -38,13 +40,28 @@ class ScheduleRepository(context: Context? = null) {
     private val _selectedCategoryFilter = MutableStateFlow<Category?>(null)
     val selectedCategoryFilter: StateFlow<Category?> = _selectedCategoryFilter.asStateFlow()
 
+    private val _syncStatus = MutableStateFlow("Local only")
+    val syncStatus: StateFlow<String> = _syncStatus.asStateFlow()
+
+    private val authStateListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+        val newUid = firebaseAuth.currentUser?.uid
+        if (newUid != activeUid) {
+            activeUid = newUid
+            startFirestoreSync()
+        }
+    }
+
     init {
         recalculateConflicts()
+        runCatching {
+            activeUid = auth.currentUser?.uid
+            auth.addAuthStateListener(authStateListener)
+        }
         startFirestoreSync()
     }
 
     /**
-     * Scopes tasks to `users/{uid}/tasks` when signed in via Firebase Auth,
+     * Scopes tasks to `users/{uid}/tasks` when signed in via Google / Firebase Auth,
      * or falls back to the root `tasks` collection when unauthenticated.
      */
     private fun getTasksCollection(): CollectionReference {
@@ -57,17 +74,25 @@ class ScheduleRepository(context: Context? = null) {
     }
 
     /**
-     * Attaches a real-time Firestore snapshot listener and keeps local TaskStorage mirrored.
+     * Attaches a real-time Firestore snapshot listener for the active Google account
+     * and mirrors updates to local TaskStorage.
      */
     fun startFirestoreSync() {
         snapshotListener?.remove()
+        val uid = runCatching { auth.currentUser?.uid }.getOrNull()
+        _syncStatus.value = if (!uid.isNullOrBlank()) "Syncing..." else "Local only"
+
         runCatching {
             snapshotListener = getTasksCollection().addSnapshotListener { snapshot, error ->
-                if (error != null || snapshot == null) return@addSnapshotListener
+                if (error != null || snapshot == null) {
+                    _syncStatus.value = if (!uid.isNullOrBlank()) "Offline (Cached)" else "Local only"
+                    return@addSnapshotListener
+                }
 
-                // Avoid overwriting local tasks if Firestore has not been seeded yet
+                // Seed cloud storage with local tasks on first sign-in if cloud is empty
                 if (snapshot.isEmpty && _tasks.value.isNotEmpty() && !snapshot.metadata.isFromCache) {
                     syncAllToFirestore(_tasks.value)
+                    markSyncedNow(uid)
                     return@addSnapshotListener
                 }
 
@@ -78,8 +103,26 @@ class ScheduleRepository(context: Context? = null) {
                 _tasks.value = cloudTasks
                 recalculateConflicts()
                 saveTasksToStorage()
+                markSyncedNow(uid)
             }
         }
+    }
+
+    /**
+     * Forces an immediate upload of current local tasks to the signed-in user's Firestore path
+     * and refreshes the snapshot listener.
+     */
+    fun forceSyncNow() {
+        val uid = runCatching { auth.currentUser?.uid }.getOrNull()
+        _syncStatus.value = "Syncing..."
+        syncAllToFirestore(_tasks.value)
+        startFirestoreSync()
+        markSyncedNow(uid)
+    }
+
+    private fun markSyncedNow(uid: String?) {
+        val timeLabel = LocalTime.now().format(DateTimeFormatter.ofPattern("h:mm a"))
+        _syncStatus.value = if (!uid.isNullOrBlank()) "Synced $timeLabel" else "Local • $timeLabel"
     }
 
     fun setSelectedDate(date: LocalDate) {
