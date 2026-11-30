@@ -11,8 +11,11 @@ import com.google.mlkit.vision.text.Text
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.temporal.TemporalAdjusters
+import java.util.UUID
 
 class ScheduleViewModel @JvmOverloads constructor(
     application: Application,
@@ -76,6 +79,42 @@ class ScheduleViewModel @JvmOverloads constructor(
 
     fun confirmImportScannedTasks(tasksToImport: List<TaskItem>) {
         repository.importScannedTasks(tasksToImport)
+        _scannedCandidateTasks.value = emptyList()
+    }
+
+    /**
+     * Maps each scanned task's DayOfWeek (e.g., Mon, Wed, Fri, Sat) onto the chosen target week
+     * (Sunday–Saturday cycle) and optionally repeats it every week for a semester.
+     */
+    fun confirmImportScannedTasksWithRecurrence(
+        tasksToImport: List<TaskItem>,
+        targetWeekReferenceDate: LocalDate,
+        repeatEveryWeek: Boolean,
+        numberOfWeeks: Int = 18
+    ) {
+        if (tasksToImport.isEmpty()) return
+
+        val startSunday = targetWeekReferenceDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
+        val totalWeeks = if (repeatEveryWeek) numberOfWeeks.coerceIn(1, 52) else 1
+        val expandedTasks = mutableListOf<TaskItem>()
+
+        for (weekOffset in 0 until totalWeeks) {
+            val currentWeekSunday = startSunday.plusWeeks(weekOffset.toLong())
+
+            for (task in tasksToImport) {
+                val dayOffset = task.date.dayOfWeek.value % 7
+                val resolvedDate = currentWeekSunday.plusDays(dayOffset.toLong())
+
+                expandedTasks.add(
+                    task.copy(
+                        id = UUID.randomUUID().toString(),
+                        date = resolvedDate
+                    )
+                )
+            }
+        }
+
+        repository.importScannedTasks(expandedTasks)
         _scannedCandidateTasks.value = emptyList()
     }
 

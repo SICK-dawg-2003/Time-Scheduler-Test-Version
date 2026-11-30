@@ -2,9 +2,14 @@ package com.example.time_scheduler.repository
 
 import android.content.Context
 import com.example.time_scheduler.data.Category
+import com.example.time_scheduler.data.FirestoreTaskDto
 import com.example.time_scheduler.data.TaskItem
 import com.example.time_scheduler.domain.ScheduleConflict
 import com.example.time_scheduler.domain.ScheduleConflictResolver
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.CollectionReference
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,6 +21,10 @@ class ScheduleRepository(context: Context? = null) {
 
     private val taskStorage = context?.let { TaskStorage(it.applicationContext) }
     private val conflictResolver = ScheduleConflictResolver()
+
+    private val firestore: FirebaseFirestore by lazy { FirebaseFirestore.getInstance() }
+    private val auth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
+    private var snapshotListener: ListenerRegistration? = null
 
     private val _selectedDate = MutableStateFlow(LocalDate.now())
     val selectedDate: StateFlow<LocalDate> = _selectedDate.asStateFlow()
@@ -31,6 +40,46 @@ class ScheduleRepository(context: Context? = null) {
 
     init {
         recalculateConflicts()
+        startFirestoreSync()
+    }
+
+    /**
+     * Scopes tasks to `users/{uid}/tasks` when signed in via Firebase Auth,
+     * or falls back to the root `tasks` collection when unauthenticated.
+     */
+    private fun getTasksCollection(): CollectionReference {
+        val uid = runCatching { auth.currentUser?.uid }.getOrNull()
+        return if (!uid.isNullOrBlank()) {
+            firestore.collection("users").document(uid).collection("tasks")
+        } else {
+            firestore.collection("tasks")
+        }
+    }
+
+    /**
+     * Attaches a real-time Firestore snapshot listener and keeps local TaskStorage mirrored.
+     */
+    fun startFirestoreSync() {
+        snapshotListener?.remove()
+        runCatching {
+            snapshotListener = getTasksCollection().addSnapshotListener { snapshot, error ->
+                if (error != null || snapshot == null) return@addSnapshotListener
+
+                // Avoid overwriting local tasks if Firestore has not been seeded yet
+                if (snapshot.isEmpty && _tasks.value.isNotEmpty() && !snapshot.metadata.isFromCache) {
+                    syncAllToFirestore(_tasks.value)
+                    return@addSnapshotListener
+                }
+
+                val cloudTasks = snapshot.documents
+                    .mapNotNull { doc -> doc.toObject(FirestoreTaskDto::class.java)?.toTaskItem() }
+                    .sortedBy { it.startTime }
+
+                _tasks.value = cloudTasks
+                recalculateConflicts()
+                saveTasksToStorage()
+            }
+        }
     }
 
     fun setSelectedDate(date: LocalDate) {
@@ -48,6 +97,7 @@ class ScheduleRepository(context: Context? = null) {
         }
         recalculateConflicts()
         saveTasksToStorage()
+        upsertTaskToFirestore(task)
     }
 
     fun updateTask(task: TaskItem) {
@@ -56,6 +106,7 @@ class ScheduleRepository(context: Context? = null) {
         }
         recalculateConflicts()
         saveTasksToStorage()
+        upsertTaskToFirestore(task)
     }
 
     fun dropTask(taskId: String) {
@@ -64,28 +115,40 @@ class ScheduleRepository(context: Context? = null) {
         }
         recalculateConflicts()
         saveTasksToStorage()
+        deleteTaskFromFirestore(taskId)
     }
 
     fun toggleTaskCompletion(taskId: String) {
+        var toggledTask: TaskItem? = null
         _tasks.update { current ->
             current.map {
-                if (it.id == taskId) it.copy(isCompleted = !it.isCompleted) else it
+                if (it.id == taskId) {
+                    val updated = it.copy(isCompleted = !it.isCompleted)
+                    toggledTask = updated
+                    updated
+                } else {
+                    it
+                }
             }
         }
         saveTasksToStorage()
+        toggledTask?.let { upsertTaskToFirestore(it) }
     }
 
     fun handleDragAndDropReorder(draggedTask: TaskItem, newStartTime: LocalTime) {
+        var updatedTasks: List<TaskItem> = emptyList()
         _tasks.update { current ->
             val resolvedList = conflictResolver.autoResolveDiscrepancy(
                 draggedTask = draggedTask,
                 newStartTime = newStartTime,
                 existingTasks = current
             )
+            updatedTasks = resolvedList
             resolvedList
         }
         recalculateConflicts()
         saveTasksToStorage()
+        syncAllToFirestore(updatedTasks)
     }
 
     fun importScannedTasks(scannedTasks: List<TaskItem>) {
@@ -94,6 +157,33 @@ class ScheduleRepository(context: Context? = null) {
         }
         recalculateConflicts()
         saveTasksToStorage()
+        syncAllToFirestore(scannedTasks)
+    }
+
+    private fun upsertTaskToFirestore(task: TaskItem) {
+        runCatching {
+            val dto = FirestoreTaskDto.fromTaskItem(task)
+            getTasksCollection().document(task.id).set(dto)
+        }
+    }
+
+    private fun deleteTaskFromFirestore(taskId: String) {
+        runCatching {
+            getTasksCollection().document(taskId).delete()
+        }
+    }
+
+    private fun syncAllToFirestore(tasksToSync: List<TaskItem>) {
+        if (tasksToSync.isEmpty()) return
+        runCatching {
+            val batch = firestore.batch()
+            val collection = getTasksCollection()
+            for (task in tasksToSync) {
+                val docRef = collection.document(task.id)
+                batch.set(docRef, FirestoreTaskDto.fromTaskItem(task))
+            }
+            batch.commit()
+        }
     }
 
     private fun saveTasksToStorage() {

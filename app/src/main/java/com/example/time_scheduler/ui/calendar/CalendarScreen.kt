@@ -114,7 +114,6 @@ fun CalendarScreen(
     var isSyncingFromExternalDate by remember { mutableStateOf(false) }
     var previousViewMode by remember { mutableStateOf(currentViewMode) }
 
-    // Sync pager when selectedDate changes externally (e.g., tapping a date in Month view or Today button)
     LaunchedEffect(selectedDate, currentViewMode) {
         if (currentViewMode == CalendarViewMode.DAY) {
             val targetPage = DAY_PAGER_CENTER + ChronoUnit.DAYS.between(anchorDate, selectedDate).toInt()
@@ -141,7 +140,6 @@ fun CalendarScreen(
         }
     }
 
-    // Update ViewModel only when the user manually swipes horizontally in Day view
     LaunchedEffect(dayPagerState, currentViewMode) {
         if (currentViewMode == CalendarViewMode.DAY) {
             snapshotFlow { dayPagerState.settledPage }
@@ -221,10 +219,11 @@ fun CalendarScreen(
         ) {
             if (currentViewMode == CalendarViewMode.DAY) {
                 // Day View Top Bar:
-                // [☰] >> [(Date)] >> [Month Year ⌄] >> [📅] ... [🌙/☀️] [Day]
+                // [☰] >> [(Date)] >> [Month Year ⌄] >> [📅] [Night/Day] [Day]
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(70.dp) // Adjust this height value to resize the Day view header bar
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

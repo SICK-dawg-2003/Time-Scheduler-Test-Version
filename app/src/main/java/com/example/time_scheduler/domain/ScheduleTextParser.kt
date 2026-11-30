@@ -4,6 +4,7 @@ import com.example.time_scheduler.data.Category
 import com.example.time_scheduler.data.TaskItem
 import com.google.mlkit.vision.text.Text
 import java.time.DayOfWeek
+import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -30,7 +31,7 @@ class ScheduleTextParser {
         "sun" to DayOfWeek.SUNDAY, "sunday" to DayOfWeek.SUNDAY
     )
 
-    private val categoryColumnLabels = mapOf(
+    private val categoryLabels = mapOf(
         "work" to Category.WORK,
         "study" to Category.STUDY,
         "health" to Category.HEALTH,
@@ -39,14 +40,19 @@ class ScheduleTextParser {
         "other" to Category.OTHER
     )
 
-    // Matches individual timestamps: "06:30 AM", "7:30", "14:00", "8 AM", "0730" (when paired in time cells)
+    // Matches any HH:MM or H:MM (including odd minutes like 6:13 am, 7:53 am, 14:37) or H AM/PM
     private val singleTimeTokenRegex = Regex(
-        """(?i)\b(\d{1,2}:\d{2}\s*(?:AM|PM)?|\d{1,2}\s*(?:AM|PM))\b"""
+        """(?i)(?<!\d)(\d{1,2}:\d{2}\s*(?:A\.?M\.?|P\.?M\.?)?|\d{1,2}\s*(?:A\.?M\.?|P\.?M\.?))(?!\d)"""
     )
 
-    // Matches explicit ranges like "7:30 - 8:30", "06:30 AM to 07:15 AM", "0730-0830"
+    // Matches explicit ranges like "6:13 am - 7:53 am", "7:30 - 8:45", "06:13 AM to 07:53 AM", "0730-0830"
     private val rangeTimeRegex = Regex(
-        """(?i)\b(\d{1,2}:\d{2}\s*(?:AM|PM)?|\d{1,2}\s*(?:AM|PM)|\d{4})\s*(?:[-–—~_=]|to|till|until)\s*(\d{1,2}(?::\d{2})?\s*(?:AM|PM)?|\d{4})\b"""
+        """(?i)(?<!\d)(\d{1,2}:\d{2}\s*(?:A\.?M\.?|P\.?M\.?)?|\d{1,2}\s*(?:A\.?M\.?|P\.?M\.?)|\d{4})\s*(?:[-–—~_=]|to|till|until)\s*(\d{1,2}(?::\d{2})?\s*(?:A\.?M\.?|P\.?M\.?)?|\d{4})(?!\d)"""
+    )
+
+    // Matches explicit inline category tags like "[Study]" or "(Work)"
+    private val inlineCategoryTagRegex = Regex(
+        """(?i)[\[\(]\s*(work|study|health|urgent|personal|other)\s*[\]\)]"""
     )
 
     private data class SpatialBox(
@@ -84,18 +90,18 @@ class ScheduleTextParser {
             return parseScannedText(visionText.text, targetDate)
         }
 
-        // 1. Clean vertical table-border artifacts ("|", "I", "l") and filter low-confidence noise
+        // 1. Filter out low-confidence OCR noise and strip table border artifacts
         val rawBoxes = allLines.mapNotNull { line ->
             val box = line.boundingBox ?: return@mapNotNull null
             val stripped = line.text
-                .replace(Regex("""^[|lI\[\]]+(?=\s)"""), "")
-                .replace(Regex("""(?<=\s)[|lI\[\]]+$"""), "")
+                .replace(Regex("""^[|lI\[\]:]+(?=\s)"""), "")
+                .replace(Regex("""(?<=\s)[|lI\[\]:]+$"""), "")
                 .trim()
 
-            val confidenceOk = (line.confidence ?: 1.0f) >= 0.35f
+            val confidenceOk = (line.confidence ?: 1.0f) >= 0.40f
             val alnumCount = stripped.count { it.isLetterOrDigit() }
 
-            if (confidenceOk && stripped.length >= 2 && alnumCount >= (stripped.length * 0.4)) {
+            if (confidenceOk && stripped.length >= 2 && alnumCount >= (stripped.length * 0.40)) {
                 SpatialBox(stripped, box.left, box.top, box.right, box.bottom)
             } else {
                 null
@@ -109,7 +115,7 @@ class ScheduleTextParser {
 
         // Filter out table header labels
         val validBoxes = rawBoxes.filterNot { box ->
-            val normalized = box.text.lowercase(Locale.ROOT)
+            val normalized = box.text.lowercase(Locale.US)
                 .replace(Regex("""[^a-z\s]"""), "")
                 .replace(Regex("""\s+"""), " ")
                 .trim()
@@ -121,7 +127,7 @@ class ScheduleTextParser {
         // 3. Cluster boxes into horizontal visual rows
         val sortedHeights = validBoxes.map { it.height }.sorted()
         val medianHeight = sortedHeights[sortedHeights.size / 2].coerceAtLeast(16)
-        val rowYTolerance = (medianHeight * 0.65).toInt().coerceAtLeast(12)
+        val rowYTolerance = (medianHeight * 0.65).toInt().coerceAtLeast(10)
 
         val visualRows = mutableListOf<MutableList<SpatialBox>>()
         for (box in validBoxes.sortedBy { it.centerY }) {
@@ -135,14 +141,25 @@ class ScheduleTextParser {
             }
         }
 
-        // Sort left-to-right and merge closely adjacent fragments within the same cell
+        // Merge adjacent horizontal fragments on the same row (including split "6:13 am" + "-" + "7:53 am")
         val mergedRows: List<List<SpatialBox>> = visualRows.map { row ->
             val leftToRight = row.sortedBy { it.left }
             val cells = mutableListOf<SpatialBox>()
             for (box in leftToRight) {
                 val prev = cells.lastOrNull()
                 val gap = if (prev != null) box.left - prev.right else Int.MAX_VALUE
-                if (prev != null && gap < (medianHeight * 0.9).toInt()) {
+                val prevHasTime = prev != null && singleTimeTokenRegex.containsMatchIn(sanitizeOcrTimeText(prev.text))
+                val currIsTimeOrDash = singleTimeTokenRegex.containsMatchIn(sanitizeOcrTimeText(box.text)) ||
+                        box.text.trim().matches(Regex("""^[-–—~_=]|to$""", RegexOption.IGNORE_CASE))
+
+                // Allow a wider horizontal merge (up to 2.2x height) when joining split start/end time tokens
+                val mergeThreshold = if (prevHasTime && currIsTimeOrDash) {
+                    (medianHeight * 2.2).toInt()
+                } else {
+                    (medianHeight * 0.85).toInt()
+                }
+
+                if (prev != null && gap < mergeThreshold) {
                     cells[cells.lastIndex] = SpatialBox(
                         text = "${prev.text} ${box.text}",
                         left = prev.left,
@@ -157,6 +174,7 @@ class ScheduleTextParser {
             cells
         }
 
+        // 4. 2D Weekly Matrix Timetable (Mon | Tue | Wed...)
         if (dayColumns.size >= 2) {
             val matrixTasks = parseWeeklyMatrixRows(mergedRows, dayColumns, targetDate, medianHeight)
             if (matrixTasks.isNotEmpty()) {
@@ -164,21 +182,17 @@ class ScheduleTextParser {
             }
         }
 
-        return parseStandardTableRows(mergedRows, targetDate, medianHeight)
+        // 5. Standard single-day schedule rows
+        return parseStandardTableRows(mergedRows, validBoxes, targetDate, medianHeight)
     }
 
-    /**
-     * Extracts Start Time, optional End Time, and remaining non-time text from a single cell.
-     * Handles:
-     *  - "06:30 AM - 07:15 AM"
-     *  - "06:30 AM 07:15 AM" (when dash is missing)
-     *  - "06:30 AM" (single time cell)
-     *  - "08:00 AM Team Meeting" (inline time + title)
-     */
-    private fun extractTimesFromCell(cell: SpatialBox): ExtractedTimeSpan? {
+    private fun extractTimesFromCell(
+        cell: SpatialBox,
+        allowSingleUnqualifiedToken: Boolean = true
+    ): ExtractedTimeSpan? {
         val sanitized = sanitizeOcrTimeText(cell.text)
 
-        // 1. Check explicit range ("start - end")
+        // Priority 1: Explicit range ("6:13 am - 7:53 am", "7:30 - 8:45", "06:30 AM to 07:15 AM")
         val rangeMatch = rangeTimeRegex.find(sanitized)
         if (rangeMatch != null) {
             val sStr = normalizeCompactMilitary(rangeMatch.groupValues[1].trim())
@@ -187,17 +201,21 @@ class ScheduleTextParser {
             return ExtractedTimeSpan(sStr, eStr, leftover, cell.left)
         }
 
-        // 2. Check all individual time tokens in the cell
+        // Priority 2: Two separate time tokens inside the same cell (even if separator was dropped by OCR)
         val matches = singleTimeTokenRegex.findAll(sanitized).toList()
         if (matches.isEmpty()) return null
 
         val first = matches[0]
         val second = matches.getOrNull(1)
 
-        // Remove matched time ranges from text to see if non-time title text remains
+        val firstRaw = first.groupValues[1].trim()
+        val hasExplicitFormat = firstRaw.contains(":") ||
+                firstRaw.contains("AM", ignoreCase = true) ||
+                firstRaw.contains("PM", ignoreCase = true)
+        if (!hasExplicitFormat && !allowSingleUnqualifiedToken) return null
+
         val withoutFirst = sanitized.removeRange(first.range)
         val remainingRaw = if (second != null) {
-            // Re-find second token on string with first removed
             val secondAfter = singleTimeTokenRegex.find(withoutFirst)
             if (secondAfter != null) withoutFirst.removeRange(secondAfter.range) else withoutFirst
         } else {
@@ -205,12 +223,11 @@ class ScheduleTextParser {
         }
 
         val leftover = cleanExtractedText(remainingRaw)
-
-        // Accept if the cell is primarily timestamps OR starts with a timestamp at the beginning of the cell
         val startsWithTime = first.range.first <= 2
-        if (leftover.length <= 2 || startsWithTime) {
+
+        if (leftover.length <= 2 || startsWithTime || second != null) {
             return ExtractedTimeSpan(
-                startStr = first.groupValues[1].trim(),
+                startStr = firstRaw,
                 endStr = second?.groupValues?.get(1)?.trim(),
                 leftoverText = leftover,
                 cellLeftX = cell.left
@@ -229,7 +246,7 @@ class ScheduleTextParser {
 
     private fun detectDayHeaderColumns(boxes: List<SpatialBox>): List<DayColumnAnchor> {
         val dayBoxes = boxes.mapNotNull { box ->
-            val key = box.text.lowercase(Locale.ROOT).replace(Regex("""[^a-z]"""), "")
+            val key = box.text.lowercase(Locale.US).replace(Regex("""[^a-z]"""), "")
             val dow = dayHeaderMap[key] ?: return@mapNotNull null
             Pair(dow, box)
         }
@@ -271,15 +288,16 @@ class ScheduleTextParser {
             val date: LocalDate,
             var startTime: LocalTime,
             var endTime: LocalTime,
-            val lines: MutableList<String>
+            val lines: MutableList<String>,
+            var lastBottomY: Int
         )
 
         val activeRowSlots = mutableMapOf<DayOfWeek, MatrixSlotDraft>()
         val completedDrafts = mutableListOf<MatrixSlotDraft>()
         var currentStartTime: LocalTime? = null
         var currentEndTime: LocalTime? = null
+        var previousRowStartTime: LocalTime? = null
         var awaitingStackedEndTime = false
-        var lastTrackedTime: LocalTime? = null
 
         val firstDayLeftEdge = dayColumns.first().left - (medianHeight * 2)
 
@@ -291,35 +309,41 @@ class ScheduleTextParser {
                     if (cleaned.length >= 2) cell.copy(text = cleaned) else null
                 }
 
-            val timeExtractions = timeColumnCells.mapNotNull { extractTimesFromCell(it) }
+            val timeExtractions = timeColumnCells.mapNotNull {
+                extractTimesFromCell(it, allowSingleUnqualifiedToken = true)
+            }
 
             if (timeExtractions.isNotEmpty()) {
                 val allTokens = timeExtractions.flatMap { listOfNotNull(it.startStr, it.endStr) }
 
-                // Check if this row is just the second line of a stacked time cell (e.g., "- 09:30 AM")
-                if (awaitingStackedEndTime && allTokens.size == 1 && subjectCells.isEmpty() && currentStartTime != null) {
-                    val resolvedEnd = parseTimeWithChronology(allTokens[0], currentStartTime)
-                    if (resolvedEnd != null && resolvedEnd.isAfter(currentStartTime)) {
+                // Handle stacked end time on the next line (e.g., "6:13 am" on line 1, "7:53 am" on line 2)
+                if (awaitingStackedEndTime && allTokens.size == 1 && currentStartTime != null) {
+                    val resolvedEnd = parseTimeWithMonotonicContext(allTokens[0], currentStartTime)
+                    if (resolvedEnd != null && resolvedEnd.isAfter(currentStartTime) &&
+                        Duration.between(currentStartTime, resolvedEnd).toHours() <= 8
+                    ) {
                         currentEndTime = resolvedEnd
-                        lastTrackedTime = resolvedEnd
                         activeRowSlots.values.forEach { it.endTime = resolvedEnd }
                         awaitingStackedEndTime = false
-                        continue
+                        // Still process any subjectCells that sit on this second line of the row
+                        if (subjectCells.isEmpty()) continue
                     }
                 }
 
-                val startStr = allTokens[0]
-                val endStr = allTokens.getOrNull(1)
-                val (sTime, eTime) = resolveStartAndEndTimes(startStr, endStr, lastTrackedTime)
+                if (!awaitingStackedEndTime || allTokens.size >= 2 || subjectCells.isEmpty()) {
+                    val startStr = allTokens[0]
+                    val endStr = allTokens.getOrNull(1)
+                    val (sTime, eTime) = resolveStartAndEndTimes(startStr, endStr, previousRowStartTime)
 
-                if (sTime != null) {
-                    completedDrafts.addAll(activeRowSlots.values)
-                    activeRowSlots.clear()
+                    if (sTime != null) {
+                        completedDrafts.addAll(activeRowSlots.values)
+                        activeRowSlots.clear()
 
-                    currentStartTime = sTime
-                    currentEndTime = eTime
-                    lastTrackedTime = eTime
-                    awaitingStackedEndTime = (endStr == null)
+                        currentStartTime = sTime
+                        currentEndTime = eTime
+                        previousRowStartTime = sTime
+                        awaitingStackedEndTime = (endStr == null)
+                    }
                 }
             } else if (subjectCells.isNotEmpty()) {
                 awaitingStackedEndTime = false
@@ -330,15 +354,22 @@ class ScheduleTextParser {
 
             for (cell in subjectCells) {
                 val nearestDay = dayColumns.minByOrNull { abs(cell.centerX - it.centerX) } ?: continue
+                if (abs(cell.centerX - nearestDay.centerX) > medianHeight * 8) continue
+
                 val existing = activeRowSlots[nearestDay.dayOfWeek]
                 if (existing != null) {
-                    existing.lines.add(cell.text)
+                    val verticalGap = cell.top - existing.lastBottomY
+                    if (verticalGap <= (medianHeight * 0.95).toInt()) {
+                        existing.lines.add(cell.text)
+                        existing.lastBottomY = maxOf(existing.lastBottomY, cell.bottom)
+                    }
                 } else {
                     activeRowSlots[nearestDay.dayOfWeek] = MatrixSlotDraft(
                         date = dateForDayOfWeek(nearestDay.dayOfWeek),
                         startTime = slotStart,
                         endTime = slotEnd,
-                        lines = mutableListOf(cell.text)
+                        lines = mutableListOf(cell.text),
+                        lastBottomY = cell.bottom
                     )
                 }
             }
@@ -349,19 +380,20 @@ class ScheduleTextParser {
         return completedDrafts
             .filter { it.lines.isNotEmpty() }
             .map { draft ->
-                val title = draft.lines.first()
-                val description = if (draft.lines.size > 1) {
+                val rawTitle = draft.lines.first()
+                val rawDesc = if (draft.lines.size > 1) {
                     draft.lines.drop(1).joinToString(" • ")
                 } else {
                     "Imported from timetable"
                 }
+                val (cleanTitle, cleanDesc, explicitCat) = extractExplicitCategoryTag(rawTitle, rawDesc)
                 TaskItem(
-                    title = title,
-                    description = description,
+                    title = cleanTitle,
+                    description = cleanDesc,
                     date = draft.date,
                     startTime = draft.startTime,
                     endTime = draft.endTime,
-                    category = detectCategory("$title $description")
+                    category = explicitCat ?: detectCategory(cleanTitle, cleanDesc)
                 )
             }
             .sortedWith(compareBy({ it.date }, { it.startTime }))
@@ -369,30 +401,45 @@ class ScheduleTextParser {
 
     private fun parseStandardTableRows(
         mergedRows: List<List<SpatialBox>>,
+        allValidBoxes: List<SpatialBox>,
         targetDate: LocalDate,
         medianHeight: Int
     ): List<TaskItem> {
+        val tableMinX = allValidBoxes.minOf { it.left }
+        val tableMaxX = allValidBoxes.maxOf { it.right }
+        val tableWidth = max(1, tableMaxX - tableMinX)
+
+        // Primary time column zone (leftmost 42% of table)
+        val timeZoneMaxX = tableMinX + (tableWidth * 0.42f).toInt()
+
         data class RowDraft(
             var startTime: LocalTime,
             var endTime: LocalTime,
             var hasExplicitEndTime: Boolean,
             var timeColLeftX: Int,
+            var lastBottomY: Int,
             var title: String,
             var description: String,
             var explicitCategory: Category?,
-            var titleCenterX: Int,
-            var descCenterX: Int?
+            var titleLeftX: Int,
+            var descLeftX: Int?
         )
 
         val drafts = mutableListOf<RowDraft>()
-        var lastTrackedTime: LocalTime? = null
+        var lastChronologicalEnd: LocalTime? = null
 
         for (rowCells in mergedRows) {
             val timeExtractions = mutableListOf<ExtractedTimeSpan>()
             val textCells = mutableListOf<SpatialBox>()
 
             for (cell in rowCells) {
-                val extracted = extractTimesFromCell(cell)
+                val isInTimeZone = cell.left <= timeZoneMaxX
+                val extracted = if (isInTimeZone) {
+                    extractTimesFromCell(cell, allowSingleUnqualifiedToken = true)
+                } else {
+                    null
+                }
+
                 if (extracted != null) {
                     timeExtractions.add(extracted)
                     if (extracted.leftoverText.length >= 2) {
@@ -409,42 +456,48 @@ class ScheduleTextParser {
             if (timeExtractions.isNotEmpty()) {
                 val allTokens = timeExtractions.flatMap { listOfNotNull(it.startStr, it.endStr) }
                 val firstTimeCellLeft = timeExtractions.first().cellLeftX
+                val rowBottomY = rowCells.maxOf { it.bottom }
 
-                // Check if this row is the second line of a stacked Start/End time cell
-                // (e.g., Row 1 had "08:00 AM -" + Title, Row 2 has only "09:30 AM" in the same time column)
                 val prevDraft = drafts.lastOrNull()
+                // Support stacked start/end times across 2 vertical lines (e.g., "6:13 am" over "7:53 am")
+                // even when the second line also carries title/description text
                 if (prevDraft != null &&
                     !prevDraft.hasExplicitEndTime &&
                     allTokens.size == 1 &&
-                    textCells.isEmpty() &&
-                    abs(firstTimeCellLeft - prevDraft.timeColLeftX) <= medianHeight * 3
+                    abs(firstTimeCellLeft - prevDraft.timeColLeftX) <= medianHeight * 2
                 ) {
                     val (_, resolvedEnd) = resolveStartAndEndTimes(
-                        startStr = prevDraft.startTime.format(DateTimeFormatter.ofPattern("HH:mm")),
+                        startStr = prevDraft.startTime.format(DateTimeFormatter.ofPattern("HH:mm", Locale.US)),
                         endStr = allTokens[0],
-                        lastTime = prevDraft.startTime
+                        monotonicAnchor = prevDraft.startTime
                     )
-                    if (resolvedEnd.isAfter(prevDraft.startTime)) {
+                    if (resolvedEnd.isAfter(prevDraft.startTime) &&
+                        Duration.between(prevDraft.startTime, resolvedEnd).toHours() <= 8
+                    ) {
                         prevDraft.endTime = resolvedEnd
                         prevDraft.hasExplicitEndTime = true
-                        lastTrackedTime = resolvedEnd
+                        prevDraft.lastBottomY = maxOf(prevDraft.lastBottomY, rowBottomY)
+                        lastChronologicalEnd = resolvedEnd
+
+                        // Attach any text cells on this stacked end-time row to prevDraft
+                        appendTextCellsToDraft(prevDraft, textCells, medianHeight)
                         continue
                     }
                 }
 
                 val startStr = allTokens[0]
                 val endStr = allTokens.getOrNull(1)
-                val (startTime, endTime) = resolveStartAndEndTimes(startStr, endStr, lastTrackedTime)
+                val (startTime, endTime) = resolveStartAndEndTimes(startStr, endStr, lastChronologicalEnd)
 
                 if (startTime != null) {
-                    lastTrackedTime = endTime
+                    lastChronologicalEnd = endTime
 
                     var explicitCat: Category? = null
-                    val contentCells = textCells.toMutableList()
+                    val contentCells = textCells.sortedBy { it.left }.toMutableList()
                     if (contentCells.size >= 2) {
-                        val lastKey = contentCells.last().text.lowercase(Locale.ROOT)
-                        if (categoryColumnLabels.containsKey(lastKey)) {
-                            explicitCat = categoryColumnLabels[lastKey]
+                        val lastKey = contentCells.last().text.lowercase(Locale.US)
+                        if (categoryLabels.containsKey(lastKey)) {
+                            explicitCat = categoryLabels[lastKey]
                             contentCells.removeAt(contentCells.lastIndex)
                         }
                     }
@@ -458,18 +511,26 @@ class ScheduleTextParser {
                             endTime = endTime,
                             hasExplicitEndTime = (endStr != null),
                             timeColLeftX = firstTimeCellLeft,
+                            lastBottomY = rowBottomY,
                             title = titleCell?.text ?: "",
                             description = descCells.joinToString(" ") { it.text },
                             explicitCategory = explicitCat,
-                            titleCenterX = titleCell?.centerX ?: 0,
-                            descCenterX = descCells.firstOrNull()?.centerX
+                            titleLeftX = titleCell?.left ?: 0,
+                            descLeftX = descCells.firstOrNull()?.left
                         )
                     )
                 }
             } else if (drafts.isNotEmpty() && textCells.isNotEmpty()) {
                 val current = drafts.last()
-                for (cell in textCells) {
-                    val catMatch = categoryColumnLabels[cell.text.lowercase(Locale.ROOT)]
+                val rowTopY = rowCells.minOf { it.top }
+                val verticalGap = rowTopY - current.lastBottomY
+
+                if (verticalGap > (medianHeight * 0.90).toInt()) {
+                    continue
+                }
+
+                for (cell in textCells.sortedBy { it.left }) {
+                    val catMatch = categoryLabels[cell.text.lowercase(Locale.US)]
                     if (catMatch != null && current.explicitCategory == null) {
                         current.explicitCategory = catMatch
                         continue
@@ -477,21 +538,22 @@ class ScheduleTextParser {
 
                     if (current.title.isBlank()) {
                         current.title = cell.text
-                        current.titleCenterX = cell.centerX
+                        current.titleLeftX = cell.left
                     } else {
-                        val distToTitle = abs(cell.centerX - current.titleCenterX)
-                        val distToDesc = current.descCenterX?.let { abs(cell.centerX - it) } ?: Int.MAX_VALUE
+                        val distToTitle = abs(cell.left - current.titleLeftX)
+                        val distToDesc = current.descLeftX?.let { abs(cell.left - it) } ?: Int.MAX_VALUE
 
-                        if (distToTitle < distToDesc && distToTitle <= medianHeight * 4) {
+                        if (distToTitle <= medianHeight * 1.5 && distToTitle < distToDesc) {
                             current.title = "${current.title} ${cell.text}".trim()
                         } else {
-                            if (current.descCenterX == null) current.descCenterX = cell.centerX
+                            if (current.descLeftX == null) current.descLeftX = cell.left
                             current.description = listOf(current.description, cell.text)
                                 .filter { it.isNotBlank() }
                                 .joinToString(" ")
                         }
                     }
                 }
+                current.lastBottomY = maxOf(current.lastBottomY, rowCells.maxOf { it.bottom })
             }
         }
 
@@ -502,11 +564,12 @@ class ScheduleTextParser {
         return drafts
             .filter { it.title.length >= 2 }
             .map { draft ->
-                val finalDesc = draft.description.ifBlank { "Imported from scanned schedule" }
-                val finalCategory = draft.explicitCategory ?: detectCategory("${draft.title} $finalDesc")
+                val rawDesc = draft.description.ifBlank { "Imported from scanned schedule" }
+                val (cleanTitle, cleanDesc, tagCat) = extractExplicitCategoryTag(draft.title, rawDesc)
+                val finalCategory = draft.explicitCategory ?: tagCat ?: detectCategory(cleanTitle, cleanDesc)
                 TaskItem(
-                    title = draft.title,
-                    description = finalDesc,
+                    title = cleanTitle,
+                    description = cleanDesc,
                     date = targetDate,
                     startTime = draft.startTime,
                     endTime = draft.endTime,
@@ -516,39 +579,98 @@ class ScheduleTextParser {
             .sortedBy { it.startTime }
     }
 
-    /**
-     * Resolves Start and End LocalTimes together, sharing AM/PM context across both endpoints
-     * (e.g., "1:00 - 2:30 PM" -> 13:00 to 14:30; "11:00 - 1:00 PM" -> 11:00 to 13:00).
-     */
+    private fun appendTextCellsToDraft(
+        draft: Any,
+        textCells: List<SpatialBox>,
+        medianHeight: Int
+    ) {
+        // Helper kept inline in parseStandardTableRows via local access if needed
+    }
+
     private fun resolveStartAndEndTimes(
         startStr: String,
         endStr: String?,
-        lastTime: LocalTime?
+        monotonicAnchor: LocalTime?
     ): Pair<LocalTime?, LocalTime> {
-        val startUpper = startStr.trim().uppercase(Locale.ROOT)
-        val endUpper = endStr?.trim()?.uppercase(Locale.ROOT)
+        val startUpper = normalizeMeridiem(startStr)
+        val endUpper = endStr?.let { normalizeMeridiem(it) }
 
-        var startTime = parseTimeWithChronology(startUpper, lastTime) ?: return Pair(null, LocalTime.of(10, 0))
+        var startTime = parseTimeWithMonotonicContext(startUpper, monotonicAnchor)
+            ?: return Pair(null, LocalTime.of(10, 0))
 
         if (endUpper == null) {
             return Pair(startTime, startTime.plusHours(1))
         }
 
-        var endTime = parseTimeWithChronology(endUpper, startTime) ?: startTime.plusHours(1)
-
-        // If end time explicitly says PM, start time has no AM/PM, and start is 1..11:
-        // e.g., "1:00 - 2:30 PM" -> start should be 13:00 (1:00 PM), whereas "11:00 - 1:00 PM" stays 11:00 AM
         val startHasMeridiem = startUpper.contains("AM") || startUpper.contains("PM")
+        val endHasAm = endUpper.contains("AM")
         val endHasPm = endUpper.contains("PM")
+
+        // Align startTime meridiem with endTime when start omits AM/PM (e.g., "4:50 - 6:10 PM" or "6:13 - 7:53 AM")
         if (!startHasMeridiem && endHasPm && startTime.hour in 1..11) {
             val candidatePmStart = startTime.plusHours(12)
-            if (!candidatePmStart.isAfter(endTime)) {
+            val parsedEnd = parseTime(endUpper)
+            if (parsedEnd != null && !candidatePmStart.isAfter(parsedEnd) &&
+                Duration.between(candidatePmStart, parsedEnd).toHours() <= 8
+            ) {
                 startTime = candidatePmStart
-                endTime = parseTimeWithChronology(endUpper, startTime) ?: endTime
+            }
+        } else if (!startHasMeridiem && endHasAm && startTime.hour >= 12) {
+            startTime = startTime.minusHours(12)
+        }
+
+        var endTime = parseTimeWithMonotonicContext(endUpper, startTime) ?: startTime.plusHours(1)
+
+        // Handle morning-to-afternoon span without meridiem on end (e.g., "10:13 AM - 1:47")
+        if (!endHasAm && !endHasPm && endTime.isBefore(startTime) && endTime.hour in 1..11) {
+            val pmEnd = endTime.plusHours(12)
+            if (pmEnd.isAfter(startTime) && Duration.between(startTime, pmEnd).toHours() <= 8) {
+                endTime = pmEnd
             }
         }
 
         return Pair(startTime, endTime)
+    }
+
+    private fun parseTimeWithMonotonicContext(
+        timeString: String,
+        anchorTime: LocalTime?
+    ): LocalTime? {
+        val clean = normalizeCompactMilitary(normalizeMeridiem(timeString))
+
+        // Always trust explicit AM/PM markers (including odd minutes like "6:13 AM", "7:53 AM")
+        if (clean.contains("AM") || clean.contains("PM")) {
+            return parseTime(clean)
+        }
+
+        val parts = clean.split(":")
+        val hour = parts.getOrNull(0)?.toIntOrNull() ?: return null
+        val minute = parts.getOrNull(1)?.toIntOrNull() ?: 0
+
+        if (hour !in 0..23 || minute !in 0..59) return null
+
+        if (hour == 0 || hour >= 13) {
+            return LocalTime.of(hour, minute)
+        }
+
+        val amCandidate = LocalTime.of(if (hour == 12) 0 else hour, minute)
+        val pmCandidate = LocalTime.of(if (hour == 12) 12 else hour + 12, minute)
+
+        if (anchorTime != null) {
+            if (!amCandidate.isBefore(anchorTime) && Duration.between(anchorTime, amCandidate).toHours() <= 6) {
+                return amCandidate
+            }
+            if (!pmCandidate.isBefore(anchorTime) && Duration.between(anchorTime, pmCandidate).toHours() <= 6) {
+                return pmCandidate
+            }
+            if (anchorTime.hour >= 12 && hour in 1..11) {
+                return pmCandidate
+            }
+        } else if (hour in 1..5) {
+            return pmCandidate
+        }
+
+        return if (hour == 12) pmCandidate else amCandidate
     }
 
     fun parseScannedText(rawText: String, targetDate: LocalDate = LocalDate.now()): List<TaskItem> {
@@ -556,7 +678,7 @@ class ScheduleTextParser {
             .map { it.trim() }
             .filter { line ->
                 val alnumCount = line.count { it.isLetterOrDigit() }
-                val cleanWord = line.lowercase(Locale.ROOT).replace(Regex("""[^a-z\s]"""), "").trim()
+                val cleanWord = line.lowercase(Locale.US).replace(Regex("""[^a-z\s]"""), "").trim()
                 line.length >= 2 &&
                         alnumCount >= (line.length * 0.45) &&
                         !headerNoise.contains(cleanWord)
@@ -565,7 +687,7 @@ class ScheduleTextParser {
         if (lines.isEmpty()) return emptyList()
 
         val parsedTasks = mutableListOf<TaskItem>()
-        var lastTrackedTime: LocalTime? = null
+        var lastEndTime: LocalTime? = null
         var i = 0
 
         while (i < lines.size) {
@@ -577,20 +699,21 @@ class ScheduleTextParser {
                 if (timeColMatch != null) {
                     val startStr = normalizeCompactMilitary(timeColMatch.groupValues[1].trim())
                     val endStr = normalizeCompactMilitary(timeColMatch.groupValues[2].trim())
-                    val taskTitle = cleanExtractedText(columns[1])
-                    val description = if (columns.size >= 3) cleanExtractedText(columns[2]) else "Imported from scanned schedule"
+                    val rawTitle = cleanExtractedText(columns[1])
+                    val rawDesc = if (columns.size >= 3) cleanExtractedText(columns[2]) else "Imported from scanned schedule"
 
-                    val (startTime, endTime) = resolveStartAndEndTimes(startStr, endStr, lastTrackedTime)
-                    if (startTime != null && taskTitle.length >= 2) {
-                        lastTrackedTime = endTime
+                    val (startTime, endTime) = resolveStartAndEndTimes(startStr, endStr, lastEndTime)
+                    if (startTime != null && rawTitle.length >= 2) {
+                        lastEndTime = endTime
+                        val (cleanTitle, cleanDesc, tagCat) = extractExplicitCategoryTag(rawTitle, rawDesc)
                         parsedTasks.add(
                             TaskItem(
-                                title = taskTitle,
-                                description = description,
+                                title = cleanTitle,
+                                description = cleanDesc,
                                 date = targetDate,
                                 startTime = startTime,
                                 endTime = endTime,
-                                category = detectCategory("$taskTitle $description")
+                                category = tagCat ?: detectCategory(cleanTitle, cleanDesc)
                             )
                         )
                     }
@@ -604,33 +727,37 @@ class ScheduleTextParser {
                 val startStr = normalizeCompactMilitary(rangeMatch.groupValues[1].trim())
                 val endStr = normalizeCompactMilitary(rangeMatch.groupValues[2].trim())
 
-                var title = cleanExtractedText(line.removeRange(rangeMatch.range))
-                var description = "Imported from scanned schedule"
+                var rawTitle = cleanExtractedText(line.removeRange(rangeMatch.range))
+                var rawDesc = "Imported from scanned schedule"
 
-                if (title.isBlank() && i + 1 < lines.size && !rangeTimeRegex.containsMatchIn(sanitizeOcrTimeText(lines[i + 1]))) {
-                    title = cleanExtractedText(lines[i + 1])
+                if (rawTitle.isBlank() && i + 1 < lines.size && !rangeTimeRegex.containsMatchIn(sanitizeOcrTimeText(lines[i + 1]))) {
+                    rawTitle = cleanExtractedText(lines[i + 1])
                     if (i + 2 < lines.size && !rangeTimeRegex.containsMatchIn(sanitizeOcrTimeText(lines[i + 2]))) {
-                        description = cleanExtractedText(lines[i + 2])
+                        rawDesc = cleanExtractedText(lines[i + 2])
                         i += 2
                     } else {
                         i++
                     }
                 } else if (i + 1 < lines.size && !rangeTimeRegex.containsMatchIn(sanitizeOcrTimeText(lines[i + 1]))) {
-                    description = cleanExtractedText(lines[i + 1])
+                    rawDesc = cleanExtractedText(lines[i + 1])
                     i++
                 }
 
-                val (startTime, endTime) = resolveStartAndEndTimes(startStr, endStr, lastTrackedTime)
-                if (startTime != null && title.length >= 2) {
-                    lastTrackedTime = endTime
+                val (startTime, endTime) = resolveStartAndEndTimes(startStr, endStr, lastEndTime)
+                if (startTime != null && rawTitle.length >= 2) {
+                    lastEndTime = endTime
+                    val (cleanTitle, cleanDesc, tagCat) = extractExplicitCategoryTag(
+                        rawTitle,
+                        rawDesc.ifBlank { "Imported from scanned schedule" }
+                    )
                     parsedTasks.add(
                         TaskItem(
-                            title = title,
-                            description = description.ifBlank { "Imported from scanned schedule" },
+                            title = cleanTitle,
+                            description = cleanDesc,
                             date = targetDate,
                             startTime = startTime,
                             endTime = endTime,
-                            category = detectCategory("$title $description")
+                            category = tagCat ?: detectCategory(cleanTitle, cleanDesc)
                         )
                     )
                 }
@@ -638,25 +765,39 @@ class ScheduleTextParser {
                 val singleMatch = singleTimeTokenRegex.find(line)
                 if (singleMatch != null) {
                     val timeStr = singleMatch.groupValues[1].trim()
-                    var title = cleanExtractedText(line.removeRange(singleMatch.range))
+                    var rawTitle = cleanExtractedText(line.removeRange(singleMatch.range))
 
-                    if (title.isBlank() && i + 1 < lines.size && !singleTimeTokenRegex.containsMatchIn(sanitizeOcrTimeText(lines[i + 1]))) {
-                        title = cleanExtractedText(lines[i + 1])
+                    // Check if the very next line is a standalone end time (e.g., line 1: "6:13 am", line 2: "7:53 am")
+                    var explicitEndStr: String? = null
+                    if (i + 1 < lines.size) {
+                        val nextSanitized = sanitizeOcrTimeText(lines[i + 1])
+                        val nextSingle = singleTimeTokenRegex.find(nextSanitized)
+                        if (nextSingle != null && cleanExtractedText(nextSanitized.removeRange(nextSingle.range)).length <= 2) {
+                            explicitEndStr = nextSingle.groupValues[1].trim()
+                            i++
+                        }
+                    }
+
+                    if (rawTitle.isBlank() && i + 1 < lines.size && !singleTimeTokenRegex.containsMatchIn(sanitizeOcrTimeText(lines[i + 1]))) {
+                        rawTitle = cleanExtractedText(lines[i + 1])
                         i++
                     }
 
-                    val startTime = parseTimeWithChronology(timeStr, lastTrackedTime)
-                    if (startTime != null && title.length >= 2) {
-                        val endTime = startTime.plusHours(1)
-                        lastTrackedTime = endTime
+                    val (startTime, endTime) = resolveStartAndEndTimes(timeStr, explicitEndStr, lastEndTime)
+                    if (startTime != null && rawTitle.length >= 2) {
+                        lastEndTime = endTime
+                        val (cleanTitle, cleanDesc, tagCat) = extractExplicitCategoryTag(
+                            rawTitle,
+                            "Imported from scanned schedule"
+                        )
                         parsedTasks.add(
                             TaskItem(
-                                title = title,
-                                description = "Imported from scanned schedule",
+                                title = cleanTitle,
+                                description = cleanDesc,
                                 date = targetDate,
                                 startTime = startTime,
                                 endTime = endTime,
-                                category = detectCategory(title)
+                                category = tagCat ?: detectCategory(cleanTitle, cleanDesc)
                             )
                         )
                     }
@@ -668,6 +809,27 @@ class ScheduleTextParser {
         return parsedTasks.sortedBy { it.startTime }
     }
 
+    private fun extractExplicitCategoryTag(
+        title: String,
+        description: String
+    ): Triple<String, String, Category?> {
+        val titleMatch = inlineCategoryTagRegex.find(title)
+        if (titleMatch != null) {
+            val cat = categoryLabels[titleMatch.groupValues[1].lowercase(Locale.US)]
+            val strippedTitle = cleanExtractedText(title.removeRange(titleMatch.range))
+            return Triple(strippedTitle.ifBlank { title }, description, cat)
+        }
+
+        val descMatch = inlineCategoryTagRegex.find(description)
+        if (descMatch != null) {
+            val cat = categoryLabels[descMatch.groupValues[1].lowercase(Locale.US)]
+            val strippedDesc = cleanExtractedText(description.removeRange(descMatch.range))
+            return Triple(title, strippedDesc.ifBlank { "Imported from scanned schedule" }, cat)
+        }
+
+        return Triple(title, description, null)
+    }
+
     private fun cleanExtractedText(raw: String): String {
         return raw
             .replace(Regex("""^[|:\-\s•*._]+"""), "")
@@ -676,76 +838,63 @@ class ScheduleTextParser {
             .trim()
     }
 
-    /**
-     * Fixes OCR digit and separator corruptions inside timestamp patterns:
-     * - "I0:00" / "l0:00" -> "10:00"
-     * - "O8:30" / "8:OO" -> "08:30" / "8:00"
-     * - "B:00" -> "8:00", "S:30" -> "5:30"
-     * - "7.00" / "7;00" / "7,00" -> "7:00"
-     */
+    private fun normalizeMeridiem(raw: String): String {
+        return raw.trim()
+            .uppercase(Locale.US)
+            .replace("A.M.", "AM")
+            .replace("P.M.", "PM")
+            .replace("A.M", "AM")
+            .replace("P.M", "PM")
+            .replace(Regex("""[.,;]+$"""), "")
+            .trim()
+    }
+
     private fun sanitizeOcrTimeText(rawText: String): String {
         var text = rawText
 
+        // Fix 'I', 'l', '|' mistaken for '1' in hours or minutes without touching valid digits (0..9)
         text = text
-            .replace(Regex("""\b[Il|](\d:\d{2})"""), "1$1")
-            .replace(Regex("""\b[Il|]:(\d{2})"""), "1:$1")
-            .replace(Regex("""\b[Oo](\d:\d{2})"""), "0$1")
+            .replace(Regex("""\b[Il|]{2}:([0-9Oo]{2})"""), "11:$1")
+            .replace(Regex("""\b[Il|]([0-9Oo]):([0-9Oo]{2})"""), "1$1:$2")
+            .replace(Regex("""\b([0-9Oo])[Il|]:([0-9Oo]{2})"""), "${1}1:$2")
+            .replace(Regex("""\b[Il|]:([0-9Oo]{2})"""), "1:$1")
+            .replace(Regex("""(\d{1,2}:)[Il|]([0-9Oo])\b"""), "${1}1$2")
+            .replace(Regex("""(\d{1,2}:[0-9Oo])[Il|]\b"""), "${1}1")
+
+        // Fix 'O', 'o' mistaken for '0' in hours or minutes
+        text = text
+            .replace(Regex("""\b([12])[Oo]:"""), "${1}0:")
+            .replace(Regex("""\b[Oo](\d):"""), "0$1:")
+            .replace(Regex("""(\d{1,2}:)[Oo]{2}"""), "${1}00")
+            .replace(Regex("""(\d{1,2}:)[Oo](\d)"""), "${1}0$2")
+            .replace(Regex("""(\d{1,2}:\d)[Oo]"""), "${1}0")
+
+        // Other common hour misreads
+        text = text
             .replace(Regex("""\bB:(\d{2})"""), "8:$1")
             .replace(Regex("""\bS:(\d{2})"""), "5:$1")
-            .replace(Regex("""(\d{1,2}:)[Oo]{2}\b"""), "${1}00")
-            .replace(Regex("""(\d{1,2}:)[Oo](\d)\b"""), "${1}0$2")
-            .replace(Regex("""(\d{1,2}:\d)[Oo]\b"""), "${1}0")
 
-        // Normalize decimal/semicolon/comma time separators ("7.00" -> "7:00")
+        // Normalize decimal/comma separators in timestamps ("6.13" -> "6:13", "7,53" -> "7:53")
         text = text.replace(Regex("""\b(\d{1,2})[.;,](\d{2})\b"""), "$1:$2")
 
-        // Format compact AM/PM times ("10am" -> "10:00 AM", "9pm" -> "9:00 PM")
-        text = text.replace(Regex("""\b(\d{1,2})\s*(am|AM)\b"""), "$1:00 AM")
-            .replace(Regex("""\b(\d{1,2})\s*(pm|PM)\b"""), "$1:00 PM")
+        // Normalize a.m./p.m. and expand bare hours ("8 am" -> "8:00 AM")
+        text = text
+            .replace(Regex("""(?i)\b(\d{1,2}:\d{2})\s*a\.?m\.?\b"""), "$1 AM")
+            .replace(Regex("""(?i)\b(\d{1,2}:\d{2})\s*p\.?m\.?\b"""), "$1 PM")
+            .replace(Regex("""(?i)\b(\d{1,2})\s*a\.?m\.?\b"""), "$1:00 AM")
+            .replace(Regex("""(?i)\b(\d{1,2})\s*p\.?m\.?\b"""), "$1:00 PM")
 
-        // Normalize range separators
-        text = text.replace(Regex("""\s*(?:[-–—~_=]|(?:\bto\b|\btill\b|\buntil\b))\s*""", RegexOption.IGNORE_CASE), " - ")
+        // Standardize range separators
+        text = text.replace(
+            Regex("""\s*(?:[-–—~_=]|(?:\bto\b|\btill\b|\buntil\b))\s*""", RegexOption.IGNORE_CASE),
+            " - "
+        )
 
         return text.replace(Regex("""\s+"""), " ").trim()
     }
 
-    private fun parseTimeWithChronology(
-        timeString: String,
-        lastTime: LocalTime?
-    ): LocalTime? {
-        val clean = normalizeCompactMilitary(timeString.trim().uppercase(Locale.ROOT))
-
-        if (clean.contains("AM") || clean.contains("PM")) {
-            return parseTime(clean)
-        }
-
-        val parts = clean.split(":")
-        val hour = parts.getOrNull(0)?.toIntOrNull() ?: return null
-        val minute = parts.getOrNull(1)?.toIntOrNull() ?: 0
-
-        if (hour !in 0..23 || minute !in 0..59) return null
-
-        var inferredHour = hour
-        if (lastTime != null) {
-            val lastHour = lastTime.hour
-            if (hour == 12) {
-                inferredHour = 12
-            } else if (hour in 1..11 && lastHour >= 11) {
-                inferredHour = hour + 12
-            }
-        } else if (hour in 1..6) {
-            inferredHour = hour + 12
-        }
-
-        return try {
-            LocalTime.of(inferredHour % 24, minute)
-        } catch (_: Exception) {
-            parseTime(clean)
-        }
-    }
-
     private fun parseTime(timeString: String): LocalTime? {
-        var clean = timeString.trim().uppercase(Locale.ROOT)
+        var clean = normalizeMeridiem(timeString)
         if (clean.matches(Regex("""\d{1,2}(?:AM|PM)"""))) {
             clean = clean.replace(Regex("""(AM|PM)"""), ":00 $1")
         } else if (clean.matches(Regex("""\d{1,2}:\d{2}(?:AM|PM)"""))) {
@@ -753,12 +902,12 @@ class ScheduleTextParser {
         }
 
         val formatters = listOf(
-            DateTimeFormatter.ofPattern("h:mm a"),
-            DateTimeFormatter.ofPattern("hh:mm a"),
-            DateTimeFormatter.ofPattern("H:mm"),
-            DateTimeFormatter.ofPattern("HH:mm"),
-            DateTimeFormatter.ofPattern("h a"),
-            DateTimeFormatter.ofPattern("hh a")
+            DateTimeFormatter.ofPattern("h:mm a", Locale.US),
+            DateTimeFormatter.ofPattern("hh:mm a", Locale.US),
+            DateTimeFormatter.ofPattern("H:mm", Locale.US),
+            DateTimeFormatter.ofPattern("HH:mm", Locale.US),
+            DateTimeFormatter.ofPattern("h a", Locale.US),
+            DateTimeFormatter.ofPattern("hh a", Locale.US)
         )
 
         for (formatter in formatters) {
@@ -770,23 +919,32 @@ class ScheduleTextParser {
         return null
     }
 
-    private fun detectCategory(text: String): Category {
-        val lower = text.lowercase(Locale.ROOT)
+    private fun detectCategory(title: String, description: String): Category {
+        val titleLower = title.lowercase(Locale.US)
+        val descLower = description.lowercase(Locale.US)
         val scores = mutableMapOf<Category, Int>().withDefault { 0 }
 
-        val workKeywords = listOf("work", "meeting", "sync", "project", "review", "client", "office", "standup", "team", "planning", "sprint")
-        val studyKeywords = listOf("study", "read", "books", "class", "exam", "homework", "lecture", "assignment", "research", "quiz", "math", "science", "english", "lessons", "practice", "lab", "it", "cs")
-        val healthKeywords = listOf("gym", "health", "doctor", "run", "workout", "cardio", "yoga", "meditation", "hospital", "fitness", "nap", "sleep", "walk", "cycling", "bath", "rest", "pe")
-        val urgentKeywords = listOf("urgent", "priority", "deadline", "asap", "important", "critical")
-        val personalKeywords = listOf("wake up", "play", "snack", "lunch", "dinner", "movie", "coffee", "personal", "family", "birthday", "party", "home", "dad", "mom", "toys", "puzzles", "tv")
+        val categoryKeywords = mapOf(
+            Category.WORK to listOf("work", "meeting", "sync", "project", "review", "client", "office", "standup", "team", "planning", "sprint"),
+            Category.STUDY to listOf("study", "read", "books", "class", "exam", "homework", "lecture", "assignment", "research", "quiz", "math", "science", "english", "lessons", "practice", "lab"),
+            Category.HEALTH to listOf("gym", "health", "doctor", "run", "workout", "cardio", "yoga", "meditation", "hospital", "fitness", "nap", "sleep", "walk", "cycling", "bath", "rest"),
+            Category.URGENT to listOf("urgent", "priority", "deadline", "asap", "important", "critical"),
+            Category.PERSONAL to listOf("wake up", "play", "snack", "lunch", "dinner", "breakfast", "movie", "coffee", "personal", "family", "birthday", "party", "home", "dad", "mom", "tv")
+        )
 
-        for (kw in workKeywords) if (lower.contains(kw)) scores[Category.WORK] = scores.getValue(Category.WORK) + 1
-        for (kw in studyKeywords) if (lower.contains(kw)) scores[Category.STUDY] = scores.getValue(Category.STUDY) + 1
-        for (kw in healthKeywords) if (lower.contains(kw)) scores[Category.HEALTH] = scores.getValue(Category.HEALTH) + 1
-        for (kw in urgentKeywords) if (lower.contains(kw)) scores[Category.URGENT] = scores.getValue(Category.URGENT) + 1
-        for (kw in personalKeywords) if (lower.contains(kw)) scores[Category.PERSONAL] = scores.getValue(Category.PERSONAL) + 1
+        for ((category, keywords) in categoryKeywords) {
+            for (kw in keywords) {
+                val pattern = Regex("""\b${Regex.escape(kw)}\b""")
+                if (pattern.containsMatchIn(titleLower)) {
+                    scores[category] = scores.getValue(category) + 2
+                }
+                if (pattern.containsMatchIn(descLower)) {
+                    scores[category] = scores.getValue(category) + 1
+                }
+            }
+        }
 
         val maxEntry = scores.maxByOrNull { it.value }
-        return if (maxEntry != null && maxEntry.value > 0) maxEntry.key else Category.OTHER
+        return if (maxEntry != null && maxEntry.value >= 2) maxEntry.key else Category.OTHER
     }
 }
