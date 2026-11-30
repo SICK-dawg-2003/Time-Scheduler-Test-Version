@@ -223,11 +223,10 @@ fun CalendarScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(70.dp) // Adjust this height value to resize the Day view header bar
+                        .height(70.dp)
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // 1. Hamburger Icon
                     IconButton(
                         onClick = onOpenDrawer,
                         modifier = Modifier.size(32.dp)
@@ -242,7 +241,6 @@ fun CalendarScreen(
 
                     Spacer(modifier = Modifier.width(6.dp))
 
-                    // 2. Circled Date Number
                     AnimatedContent(
                         targetState = liveHeaderDate,
                         transitionSpec = {
@@ -277,7 +275,6 @@ fun CalendarScreen(
 
                     Spacer(modifier = Modifier.width(6.dp))
 
-                    // 3. Month & Year Display with Downward Arrow Button
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -302,7 +299,6 @@ fun CalendarScreen(
                         )
                     }
 
-                    // 4. Calendar Icon (Jump to Today)
                     IconButton(
                         onClick = { viewModel.onDateSelected(LocalDate.now()) },
                         modifier = Modifier.size(30.dp)
@@ -317,7 +313,6 @@ fun CalendarScreen(
 
                     Spacer(modifier = Modifier.weight(1f))
 
-                    // 5. Light/Dark Mode Toggle next to Day Label
                     IconButton(
                         onClick = onToggleDarkMode,
                         modifier = Modifier.size(30.dp)
@@ -332,7 +327,6 @@ fun CalendarScreen(
 
                     Spacer(modifier = Modifier.width(4.dp))
 
-                    // 6. Day Label (e.g., Mon, Tue)
                     AnimatedContent(
                         targetState = liveHeaderDate,
                         transitionSpec = {
@@ -359,7 +353,6 @@ fun CalendarScreen(
                     }
                 }
             } else {
-                // Full CalendarHeader for Agenda, Week, and Month views
                 CalendarHeader(
                     selectedDate = selectedDate,
                     onDateSelected = { viewModel.onDateSelected(it) },
@@ -370,7 +363,7 @@ fun CalendarScreen(
                     onToggleDarkMode = onToggleDarkMode,
                     onNotificationClick = { isNotificationSheetOpen = true },
                     onShareClick = {
-                        val taskSummary = filteredTasks.joinToString("\n") { "- ${it.title} (${it.startTime} - ${it.endTime})" }
+                        val taskSummary = filteredTasks.joinToString("\n") { "- ${it.title} (${it.startTime} -${it.endTime})" }
                         val sendIntent = Intent().apply {
                             action = Intent.ACTION_SEND
                             putExtra(Intent.EXTRA_TEXT, "Schedule for $selectedDate:\n$taskSummary")
@@ -533,6 +526,18 @@ fun CalendarScreen(
                 val count = NotificationHelper.scheduleTaskDualAlarms(context, newTask)
                 isShowAddDialog = false
                 Toast.makeText(context, "Task '${newTask.title}' scheduled ($count alarms set)!", Toast.LENGTH_SHORT).show()
+            },
+            onSaveRecurringTasks = { generatedTasks ->
+                generatedTasks.forEach { taskItem ->
+                    viewModel.addTask(taskItem)
+                    NotificationHelper.scheduleTaskDualAlarms(context, taskItem)
+                }
+                isShowAddDialog = false
+                Toast.makeText(
+                    context,
+                    "Scheduled '${generatedTasks.first().title}' across${generatedTasks.size} occurrences!",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         )
     }
@@ -547,6 +552,21 @@ fun CalendarScreen(
                 val count = NotificationHelper.scheduleTaskDualAlarms(context, updatedTask)
                 taskToEdit = null
                 Toast.makeText(context, "Task '${updatedTask.title}' updated ($count alarms set)!", Toast.LENGTH_SHORT).show()
+            },
+            onSaveRecurringTasks = { generatedTasks ->
+                generatedTasks.firstOrNull()?.let { primary ->
+                    viewModel.updateTask(primary)
+                }
+                generatedTasks.drop(1).forEach { extraTask ->
+                    viewModel.addTask(extraTask)
+                }
+                generatedTasks.forEach { NotificationHelper.scheduleTaskDualAlarms(context, it) }
+                taskToEdit = null
+                Toast.makeText(
+                    context,
+                    "Updated '${generatedTasks.first().title}' across${generatedTasks.size} occurrences!",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         )
     }

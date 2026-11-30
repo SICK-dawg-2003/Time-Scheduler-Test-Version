@@ -39,8 +39,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Camera
 import androidx.compose.material.icons.filled.CameraAlt
@@ -52,19 +50,16 @@ import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,7 +68,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,11 +96,7 @@ import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
-import java.time.DayOfWeek
-import java.time.LocalDate
-import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
-import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -119,7 +109,6 @@ fun CameraScanScreen(
 ) {
     val context = LocalContext.current
     val candidateTasks by viewModel.scannedCandidateTasks.collectAsState()
-    val currentSelectedDate by viewModel.selectedDate.collectAsState()
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -140,7 +129,6 @@ fun CameraScanScreen(
 
     val textRecognizer = remember { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
 
-    // ML Kit Document Scanner API options & launcher (auto-crops, de-skews, and removes shadows)
     val docScannerOptions = remember {
         GmsDocumentScannerOptions.Builder()
             .setGalleryImportAllowed(true)
@@ -187,7 +175,6 @@ fun CameraScanScreen(
         }
     }
 
-    // Gallery image picker launcher
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
@@ -224,7 +211,6 @@ fun CameraScanScreen(
     }
 
     var editingCandidateTask by remember { mutableStateOf<TaskItem?>(null) }
-    var showRecurrenceDialog by remember { mutableStateOf(false) }
     var imageCaptureRef by remember { mutableStateOf<ImageCapture?>(null) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     var isFlashOn by remember { mutableStateOf(false) }
@@ -250,7 +236,7 @@ fun CameraScanScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        // 1. Camera Viewfinder Area (Shrinks proportionally when candidate tasks are open for review)
+        // 1. Camera Viewfinder Area
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -267,7 +253,7 @@ fun CameraScanScreen(
                     }
                 )
 
-                // Top Overlay Bar: [☰ Drawer]  [Scanner Title Pill]  [⚡ Flash Toggle]
+                // Top Overlay Bar
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -343,7 +329,7 @@ fun CameraScanScreen(
                     }
                 }
 
-                // Viewfinder Framing Guide (Hidden when review sheet expands)
+                // Viewfinder Framing Guide
                 if (candidateTasks.isEmpty()) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -374,7 +360,7 @@ fun CameraScanScreen(
                     }
                 }
 
-                // Bottom Camera Control Bar: [Gallery]   (( Shutter ))   [Doc AI]
+                // Bottom Camera Control Bar
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -383,7 +369,6 @@ fun CameraScanScreen(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Gallery Upload Button
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Surface(
                             color = Color.Black.copy(alpha = 0.65f),
@@ -411,7 +396,6 @@ fun CameraScanScreen(
                         )
                     }
 
-                    // Primary Capture Shutter Button with Outer Ring
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -445,7 +429,6 @@ fun CameraScanScreen(
                         )
                     }
 
-                    // ML Kit Doc Scanner AI Button
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f),
@@ -473,7 +456,6 @@ fun CameraScanScreen(
                     }
                 }
             } else {
-                // Permission Denied / Prompt State (with top-left drawer button)
                 Box(modifier = Modifier.fillMaxSize()) {
                     IconButton(
                         onClick = onOpenDrawer,
@@ -542,7 +524,6 @@ fun CameraScanScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
-                // Drag Handle Pill
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
@@ -555,7 +536,6 @@ fun CameraScanScreen(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 if (candidateTasks.isEmpty()) {
-                    // Compact Quick-Import Tools Bar when idle
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -631,7 +611,6 @@ fun CameraScanScreen(
                         }
                     }
                 } else {
-                    // Header with Select All / Deselect All
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -789,7 +768,16 @@ fun CameraScanScreen(
                             Text("Clear")
                         }
                         Button(
-                            onClick = { showRecurrenceDialog = true },
+                            onClick = {
+                                val tasksToImport = selectedTasks.toList()
+                                tasksToImport.forEach { viewModel.addTask(it) }
+                                viewModel.clearScannedCandidates()
+                                Toast.makeText(
+                                    context,
+                                    "Imported ${tasksToImport.size} ${if (tasksToImport.size == 1) "task" else "tasks"}!",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
                             enabled = selectedTasks.isNotEmpty(),
                             modifier = Modifier.weight(0.65f)
                         ) {
@@ -813,30 +801,16 @@ fun CameraScanScreen(
                 viewModel.updateScannedCandidateTask(updatedTask)
                 editingCandidateTask = null
                 Toast.makeText(context, "Scanned task updated successfully!", Toast.LENGTH_SHORT).show()
-            }
-        )
-    }
-
-    // Prompt asking whether the 7-day cycle applies Every Week or a Specified Week Only
-    if (showRecurrenceDialog) {
-        ScheduleRecurrenceDialog(
-            taskCount = selectedTasks.size,
-            initialReferenceDate = currentSelectedDate,
-            onDismiss = { showRecurrenceDialog = false },
-            onConfirm = { targetWeekDate, repeatEveryWeek, weeksCount ->
-                viewModel.confirmImportScannedTasksWithRecurrence(
-                    tasksToImport = selectedTasks.toList(),
-                    targetWeekReferenceDate = targetWeekDate,
-                    repeatEveryWeek = repeatEveryWeek,
-                    numberOfWeeks = weeksCount
-                )
-                showRecurrenceDialog = false
-                val summary = if (repeatEveryWeek) {
-                    "Imported ${selectedTasks.size} class slots across $weeksCount weeks!"
-                } else {
-                    "Imported ${selectedTasks.size} class slots for the selected week!"
-                }
-                Toast.makeText(context, summary, Toast.LENGTH_SHORT).show()
+            },
+            onSaveRecurringTasks = { generatedTasks ->
+                generatedTasks.firstOrNull()?.let { viewModel.updateScannedCandidateTask(it) }
+                generatedTasks.drop(1).forEach { viewModel.addTask(it) }
+                editingCandidateTask = null
+                Toast.makeText(
+                    context,
+                    "Updated & scheduled ${generatedTasks.size} occurrences!",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         )
     }
@@ -846,190 +820,6 @@ fun CameraScanScreen(
             cameraExecutor.shutdown()
         }
     }
-}
-
-@Composable
-fun ScheduleRecurrenceDialog(
-    taskCount: Int,
-    initialReferenceDate: LocalDate = LocalDate.now(),
-    onDismiss: () -> Unit,
-    onConfirm: (targetWeekReferenceDate: LocalDate, repeatEveryWeek: Boolean, weeksCount: Int) -> Unit
-) {
-    var repeatEveryWeek by remember { mutableStateOf(true) }
-    var targetWeekDate by remember { mutableStateOf(initialReferenceDate) }
-    var semesterWeeks by remember { mutableIntStateOf(18) }
-
-    val weekStart = remember(targetWeekDate) {
-        targetWeekDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
-    }
-    val weekEnd = remember(weekStart) { weekStart.plusDays(6) }
-    val dateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
-    val shortFmt = remember { DateTimeFormatter.ofPattern("MMM d") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Schedule Repeat Options",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "These $taskCount extracted class slots follow a 7-day cycle (Mon–Sun). Apply them every week or to a specified week only?",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                // Option 1: Every Week (Recurring Semester)
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (repeatEveryWeek) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { repeatEveryWeek = true }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = repeatEveryWeek,
-                            onClick = { repeatEveryWeek = true }
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Column {
-                            Text(
-                                text = "Every Week (Recurring)",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                            Text(
-                                text = "Repeats weekly starting ${weekStart.format(shortFmt)}",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                if (repeatEveryWeek) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf(4 to "4 Wks", 12 to "12 Wks", 18 to "18 Wks (Sem)").forEach { (weeks, label) ->
-                            FilterChip(
-                                selected = semesterWeeks == weeks,
-                                onClick = { semesterWeeks = weeks },
-                                label = { Text(label, fontSize = 11.sp) }
-                            )
-                        }
-                    }
-                }
-
-                // Option 2: Specified Week Only
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (!repeatEveryWeek) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { repeatEveryWeek = false }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = !repeatEveryWeek,
-                            onClick = { repeatEveryWeek = false }
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Column {
-                            Text(
-                                text = "Specified Week Only",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                            Text(
-                                text = "One-time 7-day cycle (${weekStart.format(shortFmt)} – ${weekEnd.format(shortFmt)})",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-
-                // Target Week Stepper (< Sun Nov 29 – Sat Dec 5, 2026 >)
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        IconButton(
-                            onClick = { targetWeekDate = targetWeekDate.minusWeeks(1) },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                contentDescription = "Previous Week",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = if (repeatEveryWeek) "STARTING WEEK" else "TARGET WEEK",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = "${weekStart.format(shortFmt)} – ${weekEnd.format(dateFmt)}",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-
-                        IconButton(
-                            onClick = { targetWeekDate = targetWeekDate.plusWeeks(1) },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = "Next Week",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm(targetWeekDate, repeatEveryWeek, semesterWeeks) }
-            ) {
-                Text("Confirm Import")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        }
-    )
 }
 
 @SuppressLint("ClickableViewAccessibility")
@@ -1052,7 +842,6 @@ fun CameraPreviewWithCapture(
                     it.surfaceProvider = previewView.surfaceProvider
                 }
 
-                // MAXIMIZE_QUALITY ensures autofocus locks and denoise filters run before OCR
                 val imageCapture = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                     .build()
@@ -1069,7 +858,6 @@ fun CameraPreviewWithCapture(
                     )
                     onCameraCreated(camera)
 
-                    // Tap-to-focus support on the camera viewfinder
                     previewView.setOnTouchListener { _, event ->
                         if (event.action == MotionEvent.ACTION_UP) {
                             val meteringPoint = previewView.meteringPointFactory.createPoint(event.x, event.y)
