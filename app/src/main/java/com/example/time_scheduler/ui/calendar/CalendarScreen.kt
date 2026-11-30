@@ -574,7 +574,9 @@ fun CalendarScreen(
     if (isNotificationSheetOpen) {
         NotificationSettingsSheet(
             tasks = filteredTasks,
-            onDismiss = { isNotificationSheetOpen = false }
+            onDismiss = { isNotificationSheetOpen = false },
+            onClearAllTasks = { viewModel.clearAllTasks() },
+            onDeduplicateTasks = { viewModel.deduplicateTasks() }
         )
     }
 }

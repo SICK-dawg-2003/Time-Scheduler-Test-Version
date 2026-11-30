@@ -21,20 +21,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -58,7 +63,9 @@ import com.example.time_scheduler.util.NotificationHelper
 @Composable
 fun NotificationSettingsSheet(
     tasks: List<TaskItem>,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onClearAllTasks: (() -> Unit)? = null,
+    onDeduplicateTasks: (() -> Int)? = null
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState()
@@ -69,6 +76,7 @@ fun NotificationSettingsSheet(
     // Ringtone preview state & automatic cleanup on sheet dismissal
     var currentRingtone by remember { mutableStateOf<Ringtone?>(null) }
     var isPlayingPreview by remember { mutableStateOf(false) }
+    var isClearAllConfirmOpen by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -303,7 +311,78 @@ fun NotificationSettingsSheet(
                 Text("Send Test Notification (${selectedSoundType.displayName})")
             }
 
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+
+            // Data Cleanup Actions: Deduplicate & Clear All Tasks
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Deduplicate Duplicates Button
+                OutlinedButton(
+                    onClick = {
+                        val removed = onDeduplicateTasks?.invoke() ?: 0
+                        Toast.makeText(
+                            context,
+                            if (removed > 0) "Removed $removed duplicate task entries!" else "No duplicate task entries found.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.CleaningServices, contentDescription = "Deduplicate", modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Remove Duplicates", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+
+                // Clear All Tasks Button
+                OutlinedButton(
+                    onClick = { isClearAllConfirmOpen = true },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.DeleteSweep, contentDescription = "Clear All", modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Clear All Tasks", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+
+    if (isClearAllConfirmOpen) {
+        AlertDialog(
+            onDismissRequest = { isClearAllConfirmOpen = false },
+            title = {
+                Text("Clear All Task Entries?", fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text("This will delete all local and synced cloud task entries. This action cannot be undone.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        tasks.forEach { NotificationHelper.cancelTaskAlarms(context, it.id) }
+                        onClearAllTasks?.invoke()
+                        isClearAllConfirmOpen = false
+                        Toast.makeText(context, "All task entries cleared successfully!", Toast.LENGTH_SHORT).show()
+                        onDismiss()
+                    }
+                ) {
+                    Text("Clear All", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { isClearAllConfirmOpen = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

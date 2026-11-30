@@ -1,9 +1,11 @@
 package com.example.time_scheduler.data
 
+import java.time.DayOfWeek
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
 
 data class TaskItem(
@@ -18,11 +20,13 @@ data class TaskItem(
     val isSyncedGoogle: Boolean = false,
     val isSyncedOutlook: Boolean = false,
     val bufferMinutes: Int = 15,
-    val leadTimeMinutes: Int = 15
+    val leadTimeMinutes: Int = 15,
+    val recurringGroupId: String? = null,
+    val recurringDays: List<DayOfWeek> = emptyList()
 ) {
     val formattedTimeString: String
         get() {
-            val formatter = DateTimeFormatter.ofPattern("h:mm a")
+            val formatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
             return "${startTime.format(formatter)} - ${endTime.format(formatter)}"
         }
 

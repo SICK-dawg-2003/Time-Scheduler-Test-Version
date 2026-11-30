@@ -161,6 +161,36 @@ class ScheduleRepository(context: Context? = null) {
         deleteTaskFromFirestore(taskId)
     }
 
+    fun clearAllTasks() {
+        val taskIdsToDelete = _tasks.value.map { it.id }
+        _tasks.value = emptyList()
+        recalculateConflicts()
+        saveTasksToStorage()
+        runCatching {
+            val batch = firestore.batch()
+            val collection = getTasksCollection()
+            for (id in taskIdsToDelete) {
+                batch.delete(collection.document(id))
+            }
+            batch.commit()
+        }
+    }
+
+    fun deduplicateTasks(): Int {
+        var removedCount = 0
+        _tasks.update { current ->
+            val unique = current.distinctBy { "${it.title.trim().lowercase()}_${it.date}_${it.startTime}" }
+            removedCount = current.size - unique.size
+            unique
+        }
+        if (removedCount > 0) {
+            recalculateConflicts()
+            saveTasksToStorage()
+            syncAllToFirestore(_tasks.value)
+        }
+        return removedCount
+    }
+
     fun toggleTaskCompletion(taskId: String) {
         var toggledTask: TaskItem? = null
         _tasks.update { current ->

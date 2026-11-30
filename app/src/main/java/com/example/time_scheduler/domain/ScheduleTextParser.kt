@@ -17,8 +17,11 @@ class ScheduleTextParser {
     private val headerNoise = setOf(
         "time", "start", "end", "start time", "end time", "period", "slot", "duration",
         "activity", "task", "task title", "title", "course", "subject", "code",
-        "note", "notes", "description", "category", "room", "instructor",
-        "daily schedule", "schedule", "timetable", "class schedule", "hours"
+        "subject code", "subject name", "course code", "course title", "descriptive title",
+        "section", "sec", "section room", "room", "room no", "room number", "bldg", "building",
+        "note", "notes", "description", "category", "instructor", "units", "lec", "lab",
+        "leclab units", "total units", "tot un", "daily schedule", "schedule", "timetable",
+        "class schedule", "hours"
     )
 
     private val dayHeaderMap = mapOf(
@@ -40,12 +43,12 @@ class ScheduleTextParser {
         "other" to Category.OTHER
     )
 
-    // Matches any HH:MM or H:MM (including odd minutes like 6:13 am, 7:53 am, 14:37) or H AM/PM
+    // Matches any HH:MM or H:MM (including odd minutes like 6:13 am, 7:53 am) or H AM/PM
     private val singleTimeTokenRegex = Regex(
         """(?i)(?<!\d)(\d{1,2}:\d{2}\s*(?:A\.?M\.?|P\.?M\.?)?|\d{1,2}\s*(?:A\.?M\.?|P\.?M\.?))(?!\d)"""
     )
 
-    // Matches explicit ranges like "6:13 am - 7:53 am", "7:30 - 8:45", "06:13 AM to 07:53 AM", "0730-0830"
+    // Matches explicit ranges like "4:50PM-6:10PM", "2:10 PM - 3:30 PM", "0730-0830"
     private val rangeTimeRegex = Regex(
         """(?i)(?<!\d)(\d{1,2}:\d{2}\s*(?:A\.?M\.?|P\.?M\.?)?|\d{1,2}\s*(?:A\.?M\.?|P\.?M\.?)|\d{4})\s*(?:[-–—~_=]|to|till|until)\s*(\d{1,2}(?::\d{2})?\s*(?:A\.?M\.?|P\.?M\.?)?|\d{4})(?!\d)"""
     )
@@ -53,6 +56,31 @@ class ScheduleTextParser {
     // Matches explicit inline category tags like "[Study]" or "(Work)"
     private val inlineCategoryTagRegex = Regex(
         """(?i)[\[\(]\s*(work|study|health|urgent|personal|other)\s*[\]\)]"""
+    )
+
+    // Matches single- or multi-word academic course codes: "CC17", "CIT22", "CIT 26", "SOC SCI 103N", "IT 101L"
+    private val courseCodeRegex = Regex(
+        """(?i)\b((?:[A-Z]{2,8}\s+){0,2}[A-Z]{2,6}\s*[-]?\s*\d{1,4}[A-Z]?)\b"""
+    )
+
+    // Matches compact or separated day patterns: "MWF", "TTH", "TTHSAT", "M-W-F", "SAT", "TH"
+    private val dayPatternRegex = Regex(
+        """(?i)(?<![A-Z0-9])((?:MON|TUES|TUE|THURS|THUR|THU|TH|WED|FRI|SAT|SUN|M|T|W|F|S)(?:\s*[/,\-&]?\s*(?:MON|TUES|TUE|THURS|THUR|THU|TH|WED|FRI|SAT|SUN|M|T|W|F|S))*)(?![A-Z0-9])"""
+    )
+
+    // Matches session modality tags like "(lab)", "(LAB)", "(LEC)"
+    private val sessionTypeTagRegex = Regex(
+        """(?i)[\[\(]\s*(LAB|LABORATORY|LEC|LECTURE)\s*[\]\)]"""
+    )
+
+    // Matches room identifiers like "Room M304", "S312", "FLD", "CompLab 2"
+    private val roomPatternRegex = Regex(
+        """(?i)\b(?:(?:room|rm\.?|bldg\.?)\s*[A-Z0-9\-]+|(?:complab|comp\s*lab|lab|cl|avr|lec)\s*[-]?\s*\d+[A-Z]?|[A-Z]{1,3}[-]?\d{3,4}[A-Z]?)\b"""
+    )
+
+    // Matches section identifiers like "CITCS 3I GROUP B", "CITCS 3O Group B", "Sec. 3A"
+    private val sectionPatternRegex = Regex(
+        """(?i)\b(?:(?:CITCS|BSIT|BSCS|BSIS|ACT|IT|CS)\s*\d[A-Z0-9\-]*(?:\s*GROUP\s*[A-Z0-9]+)?|(?:section|sec\.?|block|blk\.?)\s*[A-Z0-9\-]+)\b"""
     )
 
     private data class SpatialBox(
@@ -74,11 +102,38 @@ class ScheduleTextParser {
         val right: Int
     )
 
+    private data class UniversityTableColumns(
+        val headerBottomY: Int,
+        val codeColCenterX: Int,
+        val nameColCenterX: Int,
+        val scheduleColCenterX: Int,
+        val sectionRoomColCenterX: Int,
+        val unitsColLeftX: Int?
+    )
+
     private data class ExtractedTimeSpan(
         val startStr: String,
         val endStr: String?,
         val leftoverText: String,
         val cellLeftX: Int
+    )
+
+    private data class ParsedScheduleSlot(
+        val daysRaw: String,
+        val daysOfWeek: List<DayOfWeek>,
+        val startTime: LocalTime,
+        val endTime: LocalTime,
+        val rawTimeLabel: String,
+        val sessionTag: String?,
+        val sectionAndRoom: String?
+    )
+
+    private data class CourseBlockDraft(
+        var subjectCode: String,
+        var subjectName: String,
+        var primarySectionAndRoom: String?,
+        val schedules: MutableList<ParsedScheduleSlot>,
+        var lastBottomY: Int
     )
 
     fun parseVisionTextHierarchy(
@@ -110,7 +165,19 @@ class ScheduleTextParser {
 
         if (rawBoxes.isEmpty()) return emptyList()
 
-        // 2. Detect if top headers represent a 2D Weekly Timetable (Mon, Tue, Wed...)
+        val sortedHeights = rawBoxes.map { it.height }.sorted()
+        val medianHeight = sortedHeights[sortedHeights.size / 2].coerceAtLeast(16)
+
+        // 2. Check for University Student Load Table headers ("SUBJECT CODE", "SUBJECT NAME", "SCHEDULE", "SECTION & ROOM #")
+        val uniColumns = detectUniversityTableColumns(rawBoxes, medianHeight)
+        if (uniColumns != null) {
+            val uniTasks = parseUniversityPortalTable(rawBoxes, uniColumns, targetDate, medianHeight)
+            if (uniTasks.isNotEmpty()) {
+                return uniTasks
+            }
+        }
+
+        // 3. Detect if top headers represent a 2D Weekly Timetable (Mon, Tue, Wed...)
         val dayColumns = detectDayHeaderColumns(rawBoxes)
 
         // Filter out table header labels
@@ -124,11 +191,8 @@ class ScheduleTextParser {
 
         if (validBoxes.isEmpty()) return emptyList()
 
-        // 3. Cluster boxes into horizontal visual rows
-        val sortedHeights = validBoxes.map { it.height }.sorted()
-        val medianHeight = sortedHeights[sortedHeights.size / 2].coerceAtLeast(16)
+        // 4. Cluster boxes into horizontal visual rows
         val rowYTolerance = (medianHeight * 0.65).toInt().coerceAtLeast(10)
-
         val visualRows = mutableListOf<MutableList<SpatialBox>>()
         for (box in validBoxes.sortedBy { it.centerY }) {
             val matchingRow = visualRows.lastOrNull { row ->
@@ -141,7 +205,7 @@ class ScheduleTextParser {
             }
         }
 
-        // Merge adjacent horizontal fragments on the same row (including split "6:13 am" + "-" + "7:53 am")
+        // Merge adjacent horizontal fragments on the same row
         val mergedRows: List<List<SpatialBox>> = visualRows.map { row ->
             val leftToRight = row.sortedBy { it.left }
             val cells = mutableListOf<SpatialBox>()
@@ -152,7 +216,6 @@ class ScheduleTextParser {
                 val currIsTimeOrDash = singleTimeTokenRegex.containsMatchIn(sanitizeOcrTimeText(box.text)) ||
                         box.text.trim().matches(Regex("""^[-–—~_=]|to$""", RegexOption.IGNORE_CASE))
 
-                // Allow a wider horizontal merge (up to 2.2x height) when joining split start/end time tokens
                 val mergeThreshold = if (prevHasTime && currIsTimeOrDash) {
                     (medianHeight * 2.2).toInt()
                 } else {
@@ -174,7 +237,7 @@ class ScheduleTextParser {
             cells
         }
 
-        // 4. 2D Weekly Matrix Timetable (Mon | Tue | Wed...)
+        // 5. 2D Weekly Matrix Timetable (Mon | Tue | Wed...)
         if (dayColumns.size >= 2) {
             val matrixTasks = parseWeeklyMatrixRows(mergedRows, dayColumns, targetDate, medianHeight)
             if (matrixTasks.isNotEmpty()) {
@@ -182,8 +245,528 @@ class ScheduleTextParser {
             }
         }
 
-        // 5. Standard single-day schedule rows
+        // 6. Unheadered Academic Course Rows (e.g., pasted text or cropped schedule without header row)
+        val academicTasks = parseAcademicCourseRows(mergedRows, targetDate)
+        if (academicTasks.isNotEmpty()) {
+            return academicTasks
+        }
+
+        // 7. Standard single-day schedule rows
         return parseStandardTableRows(mergedRows, validBoxes, targetDate, medianHeight)
+    }
+
+    /**
+     * Detects the 4-column university load header band:
+     * SUBJECT CODE | SUBJECT NAME | SCHEDULE | SECTION & ROOM #
+     */
+    private fun detectUniversityTableColumns(
+        boxes: List<SpatialBox>,
+        medianHeight: Int
+    ): UniversityTableColumns? {
+        val codeHeader = boxes.find {
+            val norm = it.text.uppercase(Locale.US)
+            norm.contains("SUBJECT CODE") || norm.contains("COURSE CODE")
+        } ?: return null
+
+        val bandBoxes = boxes.filter { abs(it.centerY - codeHeader.centerY) <= medianHeight * 2 }
+        val nameHeader = bandBoxes.find {
+            val norm = it.text.uppercase(Locale.US)
+            norm.contains("SUBJECT NAME") || norm.contains("COURSE TITLE") || norm.contains("DESCRIPTIVE")
+        } ?: return null
+
+        val scheduleHeader = bandBoxes.find {
+            it.text.uppercase(Locale.US).contains("SCHEDULE")
+        } ?: return null
+
+        val sectionRoomHeader = bandBoxes.find {
+            val norm = it.text.uppercase(Locale.US)
+            norm.contains("SECTION") || norm.contains("ROOM")
+        }
+
+        val unitsHeader = bandBoxes.find {
+            val norm = it.text.uppercase(Locale.US)
+            norm.contains("UNIT") || norm.contains("LEC/LAB")
+        }
+
+        val headerBottom = bandBoxes.maxOf { it.bottom }
+        val fallbackSectionX = scheduleHeader.centerX + (scheduleHeader.centerX - nameHeader.centerX)
+
+        return UniversityTableColumns(
+            headerBottomY = headerBottom,
+            codeColCenterX = codeHeader.centerX,
+            nameColCenterX = nameHeader.centerX,
+            scheduleColCenterX = scheduleHeader.centerX,
+            sectionRoomColCenterX = sectionRoomHeader?.centerX ?: fallbackSectionX,
+            unitsColLeftX = unitsHeader?.left
+        )
+    }
+
+    /**
+     * Parses a 4-column Student Load & Schedule table using X-column anchors so multi-line
+     * Subject Names, wrapped schedules ("TTHSAT 3:30PM-" + "4:50PM(lab)"), and dual-schedule
+     * courses (Lecture + Lab) map accurately to Task Title and Notes/Description.
+     */
+    private fun parseUniversityPortalTable(
+        rawBoxes: List<SpatialBox>,
+        cols: UniversityTableColumns,
+        targetDate: LocalDate,
+        medianHeight: Int
+    ): List<TaskItem> {
+        // Keep only boxes below the header row and left of the LEC/LAB UNITS column
+        val bodyBoxes = rawBoxes.filter { box ->
+            val belowHeader = box.top >= cols.headerBottomY - (medianHeight / 3)
+            val beforeUnits = cols.unitsColLeftX == null || box.centerX < cols.unitsColLeftX
+            val isFooter = box.text.uppercase(Locale.US).contains("TOTAL LOAD UNITS")
+            belowHeader && beforeUnits && !isFooter
+        }.sortedBy { it.top }
+
+        if (bodyBoxes.isEmpty()) return emptyList()
+
+        // Column X boundaries derived from midpoints between header centers
+        val codeToNameBoundary = (cols.codeColCenterX + cols.nameColCenterX) / 2
+        val nameToScheduleBoundary = (cols.nameColCenterX + cols.scheduleColCenterX) / 2
+        val scheduleToSectionBoundary = (cols.scheduleColCenterX + cols.sectionRoomColCenterX) / 2
+
+        val codeBoxes = mutableListOf<SpatialBox>()
+        val nameBoxes = mutableListOf<SpatialBox>()
+        val scheduleBoxes = mutableListOf<SpatialBox>()
+        val sectionBoxes = mutableListOf<SpatialBox>()
+
+        for (box in bodyBoxes) {
+            when {
+                box.centerX < codeToNameBoundary -> codeBoxes.add(box)
+                box.centerX < nameToScheduleBoundary -> nameBoxes.add(box)
+                box.centerX < scheduleToSectionBoundary -> scheduleBoxes.add(box)
+                else -> sectionBoxes.add(box)
+            }
+        }
+
+        if (codeBoxes.isEmpty() || scheduleBoxes.isEmpty()) return emptyList()
+
+        // Merge multi-line Subject Codes if a code wraps (rare, e.g., "SOC SCI" over "103N")
+        val mergedCodeBoxes = mutableListOf<SpatialBox>()
+        for (box in codeBoxes.sortedBy { it.top }) {
+            val prev = mergedCodeBoxes.lastOrNull()
+            if (prev != null && (box.top - prev.bottom) <= medianHeight * 0.75) {
+                mergedCodeBoxes[mergedCodeBoxes.lastIndex] = SpatialBox(
+                    text = "${prev.text} ${box.text}".trim(),
+                    left = minOf(prev.left, box.left),
+                    top = prev.top,
+                    right = maxOf(prev.right, box.right),
+                    bottom = box.bottom
+                )
+            } else {
+                mergedCodeBoxes.add(box)
+            }
+        }
+
+        val startOfWeek = targetDate.minusDays((targetDate.dayOfWeek.value % 7).toLong())
+        fun dateForDayOfWeek(dow: DayOfWeek): LocalDate {
+            val offset = dow.value % 7
+            return startOfWeek.plusDays(offset.toLong())
+        }
+
+        val results = mutableListOf<TaskItem>()
+
+        for (i in mergedCodeBoxes.indices) {
+            val codeBox = mergedCodeBoxes[i]
+            val bandTop = codeBox.top - medianHeight
+            val bandBottom = if (i + 1 < mergedCodeBoxes.size) {
+                mergedCodeBoxes[i + 1].top - (medianHeight / 2)
+            } else {
+                Int.MAX_VALUE
+            }
+
+            val rowNameLines = nameBoxes
+                .filter { it.centerY in bandTop..bandBottom }
+                .sortedBy { it.top }
+                .map { cleanSubjectTitle(it.text) }
+                .filter { it.isNotBlank() }
+
+            val rowScheduleLines = scheduleBoxes
+                .filter { it.centerY in bandTop..bandBottom }
+                .sortedBy { it.top }
+                .map { it.text.trim() }
+                .filter { it.isNotBlank() }
+
+            val rowSectionLines = sectionBoxes
+                .filter { it.centerY in bandTop..bandBottom }
+                .sortedBy { it.top }
+                .map { it.text.trim() }
+                .filter { it.isNotBlank() }
+
+            val subjectCode = codeBox.text.replace(Regex("""\s+"""), " ").uppercase(Locale.US).trim()
+            val subjectName = rowNameLines.joinToString(" ").trim()
+            val taskTitle = buildCourseTitle(subjectCode, subjectName)
+
+            // Reconstruct wrapped schedule lines inside this cell (e.g., "TTHSAT 3:30PM-" + "4:50PM(lab)")
+            val combinedScheduleText = reconstructWrappedScheduleLines(rowScheduleLines)
+            val scheduleSlots = extractAllScheduleSlotsFromText(
+                sanitizeOcrTimeText(combinedScheduleText),
+                monotonicAnchor = null
+            )
+
+            // Pair each schedule slot with its corresponding Section & Room line (Lecture vs Lab)
+            val baseSectionPrefix = rowSectionLines.firstOrNull()?.substringBefore("/")?.trim()
+
+            scheduleSlots.forEachIndexed { slotIdx, slot ->
+                val rawSecRoomLine = rowSectionLines.getOrNull(slotIdx) ?: rowSectionLines.firstOrNull()
+                val formattedSecRoom = formatSectionAndRoomForSlot(
+                    rawLine = rawSecRoomLine,
+                    baseSectionPrefix = baseSectionPrefix,
+                    sessionTag = slot.sessionTag
+                )
+
+                val description = buildPortalCourseDescription(slot, formattedSecRoom)
+                val targetDates = if (slot.daysOfWeek.isNotEmpty()) {
+                    slot.daysOfWeek.map { dateForDayOfWeek(it) }
+                } else {
+                    listOf(targetDate)
+                }
+
+                for (date in targetDates) {
+                    results.add(
+                        TaskItem(
+                            title = taskTitle,
+                            description = description,
+                            date = date,
+                            startTime = slot.startTime,
+                            endTime = slot.endTime,
+                            category = Category.STUDY
+                        )
+                    )
+                }
+            }
+        }
+
+        return results.sortedWith(compareBy({ it.date }, { it.startTime }, { it.title }))
+    }
+
+    /**
+     * Joins wrapped schedule lines inside a single cell (such as "TTHSAT 3:30PM-" followed by "4:50PM(lab)")
+     * while separating distinct schedule entries with " | ".
+     */
+    private fun reconstructWrappedScheduleLines(lines: List<String>): String {
+        if (lines.isEmpty()) return ""
+        val merged = mutableListOf<String>()
+        for (line in lines) {
+            val prev = merged.lastOrNull()
+            val prevEndsWithHyphen = prev != null && prev.trimEnd().endsWith("-")
+            val prevHasIncompleteRange = prev != null && !rangeTimeRegex.containsMatchIn(sanitizeOcrTimeText(prev))
+            val currStartsWithTime = singleTimeTokenRegex.find(sanitizeOcrTimeText(line))?.range?.first == 0
+
+            if (prev != null && (prevEndsWithHyphen || (prevHasIncompleteRange && currStartsWithTime))) {
+                merged[merged.lastIndex] = "${prev.trimEnd()}${line.trimStart()}"
+            } else {
+                merged.add(line.trim())
+            }
+        }
+        return merged.joinToString(" | ")
+    }
+
+    /**
+     * Combines inherited section prefix when the second line of SECTION & ROOM # only lists the lab room
+     * (e.g., line 1 = "CITCS 3I GROUP B/FLD", line 2 = "FLD(lab)" -> "CITCS 3I GROUP B/FLD(lab)").
+     */
+    private fun formatSectionAndRoomForSlot(
+        rawLine: String?,
+        baseSectionPrefix: String?,
+        sessionTag: String?
+    ): String? {
+        val clean = rawLine?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        if (clean.contains("/")) return clean
+
+        val inheritedSec = baseSectionPrefix?.takeIf {
+            it.isNotBlank() && !it.equals(clean, ignoreCase = true)
+        }
+        val combined = if (inheritedSec != null) "$inheritedSec/$clean" else clean
+
+        return if (sessionTag == "LAB" && !combined.contains("lab", ignoreCase = true)) {
+            "$combined(lab)"
+        } else {
+            combined
+        }
+    }
+
+    private fun buildPortalCourseDescription(
+        slot: ParsedScheduleSlot,
+        sectionAndRoom: String?
+    ): String {
+        val schedulePart = buildString {
+            if (slot.daysRaw.isNotBlank()) {
+                append(slot.daysRaw)
+                append(" ")
+            }
+            append(slot.rawTimeLabel)
+            if (!slot.sessionTag.isNullOrBlank()) {
+                append(" (${slot.sessionTag})")
+            }
+        }.trim()
+
+        return listOfNotNull(
+            schedulePart.takeIf { it.isNotBlank() },
+            sectionAndRoom?.takeIf { it.isNotBlank() }
+        ).joinToString(" | ")
+    }
+
+    /**
+     * Fallback academic parser when a schedule is pasted as plain text or cropped without table headers.
+     */
+    private fun parseAcademicCourseRows(
+        mergedRows: List<List<SpatialBox>>,
+        targetDate: LocalDate
+    ): List<TaskItem> {
+        val rowTexts = mergedRows.map { row ->
+            val combined = row.sortedBy { it.left }.joinToString(" | ") { it.text.trim() }
+            Pair(combined, row.maxOf { it.bottom })
+        }
+
+        val hasCourseCode = rowTexts.any { courseCodeRegex.containsMatchIn(it.first) }
+        val hasRangeTime = rowTexts.any { rangeTimeRegex.containsMatchIn(sanitizeOcrTimeText(it.first)) }
+        if (!hasCourseCode || !hasRangeTime) return emptyList()
+
+        val courseBlocks = mutableListOf<CourseBlockDraft>()
+        var lastEndTime: LocalTime? = null
+
+        for ((rawRow, bottomY) in rowTexts) {
+            val sanitized = sanitizeOcrTimeText(rawRow)
+            val scheduleSlots = extractAllScheduleSlotsFromText(sanitized, lastEndTime)
+            if (scheduleSlots.isNotEmpty()) {
+                lastEndTime = scheduleSlots.last().endTime
+            }
+
+            val strippedForSubject = stripScheduleFragments(rawRow)
+            val codeMatch = courseCodeRegex.find(strippedForSubject)
+            val sectionFromRow = extractSectionToken(strippedForSubject)
+            val roomFromRow = extractRoomToken(strippedForSubject)
+            val combinedSecRoom = listOfNotNull(sectionFromRow, roomFromRow)
+                .joinToString("/")
+                .takeIf { it.isNotBlank() }
+
+            if (codeMatch != null) {
+                val subjectCode = codeMatch.groupValues[1]
+                    .replace(Regex("""\s+"""), " ")
+                    .uppercase(Locale.US)
+                    .trim()
+
+                var remainder = strippedForSubject.removeRange(codeMatch.range)
+                sectionFromRow?.let { sec -> remainder = remainder.replace(sec, " ", ignoreCase = true) }
+                roomFromRow?.let { rm -> remainder = remainder.replace(rm, " ", ignoreCase = true) }
+
+                val subjectName = cleanSubjectTitle(remainder)
+
+                courseBlocks.add(
+                    CourseBlockDraft(
+                        subjectCode = subjectCode,
+                        subjectName = subjectName,
+                        primarySectionAndRoom = combinedSecRoom,
+                        schedules = scheduleSlots.toMutableList(),
+                        lastBottomY = bottomY
+                    )
+                )
+            } else if (courseBlocks.isNotEmpty()) {
+                val currentCourse = courseBlocks.last()
+                if (scheduleSlots.isNotEmpty()) {
+                    val enrichedSlots = scheduleSlots.map { slot ->
+                        slot.copy(sectionAndRoom = slot.sectionAndRoom ?: combinedSecRoom ?: currentCourse.primarySectionAndRoom)
+                    }
+                    currentCourse.schedules.addAll(enrichedSlots)
+                    currentCourse.lastBottomY = bottomY
+                } else {
+                    val extraName = cleanSubjectTitle(strippedForSubject)
+                    if (extraName.length >= 3 && !extraName.matches(Regex("""^[\d./\s]+$"""))) {
+                        currentCourse.subjectName = listOf(currentCourse.subjectName, extraName)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" ")
+                    }
+                    currentCourse.lastBottomY = bottomY
+                }
+            }
+        }
+
+        val validBlocks = courseBlocks.filter { it.schedules.isNotEmpty() }
+        if (validBlocks.isEmpty()) return emptyList()
+
+        val startOfWeek = targetDate.minusDays((targetDate.dayOfWeek.value % 7).toLong())
+        fun dateForDayOfWeek(dow: DayOfWeek): LocalDate {
+            val offset = dow.value % 7
+            return startOfWeek.plusDays(offset.toLong())
+        }
+
+        val results = mutableListOf<TaskItem>()
+        for (block in validBlocks) {
+            val formattedTitle = buildCourseTitle(block.subjectCode, block.subjectName)
+            for (slot in block.schedules) {
+                val secRoom = slot.sectionAndRoom ?: block.primarySectionAndRoom
+                val formattedDescription = buildPortalCourseDescription(slot, secRoom)
+                val targetDates = if (slot.daysOfWeek.isNotEmpty()) {
+                    slot.daysOfWeek.map { dateForDayOfWeek(it) }
+                } else {
+                    listOf(targetDate)
+                }
+
+                for (date in targetDates) {
+                    results.add(
+                        TaskItem(
+                            title = formattedTitle,
+                            description = formattedDescription,
+                            date = date,
+                            startTime = slot.startTime,
+                            endTime = slot.endTime,
+                            category = Category.STUDY
+                        )
+                    )
+                }
+            }
+        }
+
+        return results.sortedWith(compareBy({ it.date }, { it.startTime }, { it.title }))
+    }
+
+    /**
+     * Recognizes day + time ranges such as:
+     * - "MWF 2:10PM-3:30PM"
+     * - "TTH 4:50PM-6:10PM"
+     * - "TTHSAT 3:30PM-4:50PM(lab)"
+     * Splits multiple schedules inside the same cell into separate [ParsedScheduleSlot] objects.
+     */
+    private fun extractAllScheduleSlotsFromText(
+        sanitizedText: String,
+        monotonicAnchor: LocalTime?
+    ): List<ParsedScheduleSlot> {
+        val rangeMatches = rangeTimeRegex.findAll(sanitizedText).toList()
+        if (rangeMatches.isEmpty()) return emptyList()
+
+        val slots = mutableListOf<ParsedScheduleSlot>()
+        var runningAnchor = monotonicAnchor
+
+        for (idx in rangeMatches.indices) {
+            val match = rangeMatches[idx]
+            val prevEnd = if (idx == 0) 0 else rangeMatches[idx - 1].range.last + 1
+            val nextStart = if (idx + 1 < rangeMatches.size) rangeMatches[idx + 1].range.first else sanitizedText.length
+
+            val beforeSlice = sanitizedText.substring(prevEnd, match.range.first)
+            val afterSlice = sanitizedText.substring(match.range.last + 1, nextStart)
+
+            val startStr = normalizeCompactMilitary(match.groupValues[1].trim())
+            val endStr = normalizeCompactMilitary(match.groupValues[2].trim())
+            val (startTime, endTime) = resolveStartAndEndTimes(startStr, endStr, runningAnchor)
+            if (startTime == null) continue
+            runningAnchor = endTime
+
+            val dayMatchesBefore = dayPatternRegex.findAll(beforeSlice).toList()
+            val matchedDaysStr = dayMatchesBefore.lastOrNull()?.groupValues?.get(1)?.trim() ?: ""
+            val parsedDays = parseAcademicDaysToken(matchedDaysStr)
+
+            val sessionTagMatch = sessionTypeTagRegex.find(afterSlice)
+            val sessionTag = sessionTagMatch?.groupValues?.get(1)?.uppercase(Locale.US)?.let {
+                if (it.startsWith("LAB")) "LAB" else "LEC"
+            }
+
+            val timeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+            val rawTimeLabel = "${startTime.format(timeFormatter)} - ${endTime.format(timeFormatter)}"
+
+            slots.add(
+                ParsedScheduleSlot(
+                    daysRaw = matchedDaysStr.uppercase(Locale.US).replace(Regex("""\s+"""), ""),
+                    daysOfWeek = parsedDays,
+                    startTime = startTime,
+                    endTime = endTime,
+                    rawTimeLabel = rawTimeLabel,
+                    sessionTag = sessionTag,
+                    sectionAndRoom = null
+                )
+            )
+        }
+
+        return slots
+    }
+
+    /**
+     * Expands compact or delimited academic day codes ("MWF", "TTH", "TTHSAT", "SAT", "TH")
+     * into distinct [DayOfWeek] values.
+     */
+    private fun parseAcademicDaysToken(rawDays: String): List<DayOfWeek> {
+        if (rawDays.isBlank()) return emptyList()
+        val normalized = rawDays.uppercase(Locale.US).replace(Regex("""[^A-Z]"""), "")
+        if (normalized.isEmpty()) return emptyList()
+
+        val days = linkedSetOf<DayOfWeek>()
+        var idx = 0
+        while (idx < normalized.length) {
+            val rem = normalized.substring(idx)
+            when {
+                rem.startsWith("THURS") -> { days.add(DayOfWeek.THURSDAY); idx += 5 }
+                rem.startsWith("THUR") -> { days.add(DayOfWeek.THURSDAY); idx += 4 }
+                rem.startsWith("TUES") -> { days.add(DayOfWeek.TUESDAY); idx += 4 }
+                rem.startsWith("MON") -> { days.add(DayOfWeek.MONDAY); idx += 3 }
+                rem.startsWith("TUE") -> { days.add(DayOfWeek.TUESDAY); idx += 3 }
+                rem.startsWith("WED") -> { days.add(DayOfWeek.WEDNESDAY); idx += 3 }
+                rem.startsWith("THU") -> { days.add(DayOfWeek.THURSDAY); idx += 3 }
+                rem.startsWith("FRI") -> { days.add(DayOfWeek.FRIDAY); idx += 3 }
+                rem.startsWith("SAT") -> { days.add(DayOfWeek.SATURDAY); idx += 3 }
+                rem.startsWith("SUN") -> { days.add(DayOfWeek.SUNDAY); idx += 3 }
+                rem.startsWith("TH") -> { days.add(DayOfWeek.THURSDAY); idx += 2 }
+                rem.startsWith("SU") -> { days.add(DayOfWeek.SUNDAY); idx += 2 }
+                rem.startsWith("M") -> { days.add(DayOfWeek.MONDAY); idx += 1 }
+                rem.startsWith("T") -> { days.add(DayOfWeek.TUESDAY); idx += 1 }
+                rem.startsWith("W") -> { days.add(DayOfWeek.WEDNESDAY); idx += 1 }
+                rem.startsWith("F") -> { days.add(DayOfWeek.FRIDAY); idx += 1 }
+                rem.startsWith("S") -> { days.add(DayOfWeek.SATURDAY); idx += 1 }
+                else -> idx += 1
+            }
+        }
+        return days.toList()
+    }
+
+    private fun stripScheduleFragments(rawRow: String): String {
+        var cleaned = sanitizeOcrTimeText(rawRow)
+        cleaned = rangeTimeRegex.replace(cleaned, " ")
+        cleaned = sessionTypeTagRegex.replace(cleaned, " ")
+        cleaned = dayPatternRegex.replace(cleaned) { match ->
+            val token = match.groupValues[1].trim()
+            if (parseAcademicDaysToken(token).isNotEmpty()) " " else match.value
+        }
+        return cleaned.replace("|", " ").replace(Regex("""\s+"""), " ").trim()
+    }
+
+    private fun extractRoomToken(text: String): String? {
+        val matches = roomPatternRegex.findAll(text).toList()
+        for (m in matches) {
+            val candidate = m.value.trim()
+            if (!courseCodeRegex.matches(candidate) ||
+                candidate.startsWith("Room", ignoreCase = true) ||
+                candidate.startsWith("Rm", ignoreCase = true) ||
+                candidate.contains("Lab", ignoreCase = true)
+            ) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    private fun extractSectionToken(text: String): String? {
+        val match = sectionPatternRegex.find(text) ?: return null
+        val candidate = match.value.trim()
+        if (courseCodeRegex.matches(candidate)) return null
+        return candidate
+    }
+
+    private fun cleanSubjectTitle(raw: String): String {
+        return raw
+            .replace(Regex("""\b\d+(\.\d+)?\s*(units?|hrs?|hours?)\b""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""^[|:\-\s•*._/]+"""), "")
+            .replace(Regex("""[|:\-\s•*._/]+$"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    private fun buildCourseTitle(subjectCode: String, subjectName: String): String {
+        return if (subjectName.isNotBlank()) {
+            "$subjectCode — $subjectName"
+        } else {
+            subjectCode
+        }
     }
 
     private fun extractTimesFromCell(
@@ -192,7 +775,6 @@ class ScheduleTextParser {
     ): ExtractedTimeSpan? {
         val sanitized = sanitizeOcrTimeText(cell.text)
 
-        // Priority 1: Explicit range ("6:13 am - 7:53 am", "7:30 - 8:45", "06:30 AM to 07:15 AM")
         val rangeMatch = rangeTimeRegex.find(sanitized)
         if (rangeMatch != null) {
             val sStr = normalizeCompactMilitary(rangeMatch.groupValues[1].trim())
@@ -201,7 +783,6 @@ class ScheduleTextParser {
             return ExtractedTimeSpan(sStr, eStr, leftover, cell.left)
         }
 
-        // Priority 2: Two separate time tokens inside the same cell (even if separator was dropped by OCR)
         val matches = singleTimeTokenRegex.findAll(sanitized).toList()
         if (matches.isEmpty()) return null
 
@@ -316,7 +897,6 @@ class ScheduleTextParser {
             if (timeExtractions.isNotEmpty()) {
                 val allTokens = timeExtractions.flatMap { listOfNotNull(it.startStr, it.endStr) }
 
-                // Handle stacked end time on the next line (e.g., "6:13 am" on line 1, "7:53 am" on line 2)
                 if (awaitingStackedEndTime && allTokens.size == 1 && currentStartTime != null) {
                     val resolvedEnd = parseTimeWithMonotonicContext(allTokens[0], currentStartTime)
                     if (resolvedEnd != null && resolvedEnd.isAfter(currentStartTime) &&
@@ -325,7 +905,6 @@ class ScheduleTextParser {
                         currentEndTime = resolvedEnd
                         activeRowSlots.values.forEach { it.endTime = resolvedEnd }
                         awaitingStackedEndTime = false
-                        // Still process any subjectCells that sit on this second line of the row
                         if (subjectCells.isEmpty()) continue
                     }
                 }
@@ -382,7 +961,7 @@ class ScheduleTextParser {
             .map { draft ->
                 val rawTitle = draft.lines.first()
                 val rawDesc = if (draft.lines.size > 1) {
-                    draft.lines.drop(1).joinToString(" • ")
+                    draft.lines.drop(1).joinToString(" | ")
                 } else {
                     "Imported from timetable"
                 }
@@ -409,7 +988,6 @@ class ScheduleTextParser {
         val tableMaxX = allValidBoxes.maxOf { it.right }
         val tableWidth = max(1, tableMaxX - tableMinX)
 
-        // Primary time column zone (leftmost 42% of table)
         val timeZoneMaxX = tableMinX + (tableWidth * 0.42f).toInt()
 
         data class RowDraft(
@@ -459,8 +1037,6 @@ class ScheduleTextParser {
                 val rowBottomY = rowCells.maxOf { it.bottom }
 
                 val prevDraft = drafts.lastOrNull()
-                // Support stacked start/end times across 2 vertical lines (e.g., "6:13 am" over "7:53 am")
-                // even when the second line also carries title/description text
                 if (prevDraft != null &&
                     !prevDraft.hasExplicitEndTime &&
                     allTokens.size == 1 &&
@@ -478,9 +1054,6 @@ class ScheduleTextParser {
                         prevDraft.hasExplicitEndTime = true
                         prevDraft.lastBottomY = maxOf(prevDraft.lastBottomY, rowBottomY)
                         lastChronologicalEnd = resolvedEnd
-
-                        // Attach any text cells on this stacked end-time row to prevDraft
-                        appendTextCellsToDraft(prevDraft, textCells, medianHeight)
                         continue
                     }
                 }
@@ -579,14 +1152,6 @@ class ScheduleTextParser {
             .sortedBy { it.startTime }
     }
 
-    private fun appendTextCellsToDraft(
-        draft: Any,
-        textCells: List<SpatialBox>,
-        medianHeight: Int
-    ) {
-        // Helper kept inline in parseStandardTableRows via local access if needed
-    }
-
     private fun resolveStartAndEndTimes(
         startStr: String,
         endStr: String?,
@@ -606,7 +1171,6 @@ class ScheduleTextParser {
         val endHasAm = endUpper.contains("AM")
         val endHasPm = endUpper.contains("PM")
 
-        // Align startTime meridiem with endTime when start omits AM/PM (e.g., "4:50 - 6:10 PM" or "6:13 - 7:53 AM")
         if (!startHasMeridiem && endHasPm && startTime.hour in 1..11) {
             val candidatePmStart = startTime.plusHours(12)
             val parsedEnd = parseTime(endUpper)
@@ -621,7 +1185,6 @@ class ScheduleTextParser {
 
         var endTime = parseTimeWithMonotonicContext(endUpper, startTime) ?: startTime.plusHours(1)
 
-        // Handle morning-to-afternoon span without meridiem on end (e.g., "10:13 AM - 1:47")
         if (!endHasAm && !endHasPm && endTime.isBefore(startTime) && endTime.hour in 1..11) {
             val pmEnd = endTime.plusHours(12)
             if (pmEnd.isAfter(startTime) && Duration.between(startTime, pmEnd).toHours() <= 8) {
@@ -638,7 +1201,6 @@ class ScheduleTextParser {
     ): LocalTime? {
         val clean = normalizeCompactMilitary(normalizeMeridiem(timeString))
 
-        // Always trust explicit AM/PM markers (including odd minutes like "6:13 AM", "7:53 AM")
         if (clean.contains("AM") || clean.contains("PM")) {
             return parseTime(clean)
         }
@@ -685,6 +1247,14 @@ class ScheduleTextParser {
             }
 
         if (lines.isEmpty()) return emptyList()
+
+        val pseudoRows = lines.mapIndexed { idx, line ->
+            listOf(SpatialBox(line, 0, idx * 30, 500, (idx + 1) * 30))
+        }
+        val academicFromText = parseAcademicCourseRows(pseudoRows, targetDate)
+        if (academicFromText.isNotEmpty()) {
+            return academicFromText
+        }
 
         val parsedTasks = mutableListOf<TaskItem>()
         var lastEndTime: LocalTime? = null
@@ -767,7 +1337,6 @@ class ScheduleTextParser {
                     val timeStr = singleMatch.groupValues[1].trim()
                     var rawTitle = cleanExtractedText(line.removeRange(singleMatch.range))
 
-                    // Check if the very next line is a standalone end time (e.g., line 1: "6:13 am", line 2: "7:53 am")
                     var explicitEndStr: String? = null
                     if (i + 1 < lines.size) {
                         val nextSanitized = sanitizeOcrTimeText(lines[i + 1])
@@ -852,7 +1421,6 @@ class ScheduleTextParser {
     private fun sanitizeOcrTimeText(rawText: String): String {
         var text = rawText
 
-        // Fix 'I', 'l', '|' mistaken for '1' in hours or minutes without touching valid digits (0..9)
         text = text
             .replace(Regex("""\b[Il|]{2}:([0-9Oo]{2})"""), "11:$1")
             .replace(Regex("""\b[Il|]([0-9Oo]):([0-9Oo]{2})"""), "1$1:$2")
@@ -861,7 +1429,6 @@ class ScheduleTextParser {
             .replace(Regex("""(\d{1,2}:)[Il|]([0-9Oo])\b"""), "${1}1$2")
             .replace(Regex("""(\d{1,2}:[0-9Oo])[Il|]\b"""), "${1}1")
 
-        // Fix 'O', 'o' mistaken for '0' in hours or minutes
         text = text
             .replace(Regex("""\b([12])[Oo]:"""), "${1}0:")
             .replace(Regex("""\b[Oo](\d):"""), "0$1:")
@@ -869,22 +1436,18 @@ class ScheduleTextParser {
             .replace(Regex("""(\d{1,2}:)[Oo](\d)"""), "${1}0$2")
             .replace(Regex("""(\d{1,2}:\d)[Oo]"""), "${1}0")
 
-        // Other common hour misreads
         text = text
             .replace(Regex("""\bB:(\d{2})"""), "8:$1")
             .replace(Regex("""\bS:(\d{2})"""), "5:$1")
 
-        // Normalize decimal/comma separators in timestamps ("6.13" -> "6:13", "7,53" -> "7:53")
         text = text.replace(Regex("""\b(\d{1,2})[.;,](\d{2})\b"""), "$1:$2")
 
-        // Normalize a.m./p.m. and expand bare hours ("8 am" -> "8:00 AM")
         text = text
             .replace(Regex("""(?i)\b(\d{1,2}:\d{2})\s*a\.?m\.?\b"""), "$1 AM")
             .replace(Regex("""(?i)\b(\d{1,2}:\d{2})\s*p\.?m\.?\b"""), "$1 PM")
             .replace(Regex("""(?i)\b(\d{1,2})\s*a\.?m\.?\b"""), "$1:00 AM")
             .replace(Regex("""(?i)\b(\d{1,2})\s*p\.?m\.?\b"""), "$1:00 PM")
 
-        // Standardize range separators
         text = text.replace(
             Regex("""\s*(?:[-–—~_=]|(?:\bto\b|\btill\b|\buntil\b))\s*""", RegexOption.IGNORE_CASE),
             " - "

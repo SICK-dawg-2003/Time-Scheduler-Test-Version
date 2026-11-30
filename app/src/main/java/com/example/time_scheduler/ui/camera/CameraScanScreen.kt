@@ -558,45 +558,13 @@ fun CameraScanScreen(
                         OutlinedButton(
                             onClick = {
                                 val sampleText = """
-                                    7:00 - 8:00
-                                    Wake up
-                                    Get dressed and eat breakfast with mom & Dad
-                                    8:00 - 9:00
-                                    Play
-                                    Play with my favourite toys or go for a walk or cycling
-                                    9:00 - 10:00
-                                    Math Practice
-                                    Study Math and solve problems
-                                    10:00 - 11:00
-                                    Snack time
-                                    Eat snacks and do what I want to do (Creative activities)
-                                    11:00 - 12:00
-                                    Nap time
-                                    Take a nap or rest
-                                    12:00 - 1:00
-                                    Read Books
-                                    Read books or study English
-                                    1:00 - 2:00
-                                    Eat Lunch with family
-                                    Talk with family about my day. Have fun with them and eat lunch
-                                    2:00 - 3:00
-                                    Study Science and other subjects
-                                    Study
-                                    3:00 - 4:00
-                                    Nap time
-                                    Take a nap
-                                    4:00 - 5:00
-                                    Attend Lessons
-                                    Attend swimming lessons or gymnastics class
-                                    5:00 - 7:00
-                                    Play with dad & Eat Dinner
-                                    Play puzzles and spend time with dad and eat dinner and watch tv
-                                    7:00 - 8:30
-                                    Read books and go to bed
-                                    Take bath. Read my favourite books. Go to bed
+                                    CIT 26 | CyberOps Associate | Sec. 3A | TTH 4:50 PM - 6:10 PM | Room M304
+                                    TTHSAT 3:30 PM - 4:50 PM (LAB) | CompLab 2
+                                    CC15 | IT Project Management | Sec. 3A | MWF 10:10 AM - 11:10 AM | Room M201
+                                    CC16 | Information Assurance and Security | Sec. 3A | TTH 1:30 PM - 3:00 PM | Room M305
                                 """.trimIndent()
                                 viewModel.processScannedImageText(sampleText)
-                                Toast.makeText(context, "Loaded Daily Schedule sample scan!", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Loaded University Schedule sample scan!", Toast.LENGTH_SHORT).show()
                             },
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f)
@@ -733,7 +701,7 @@ fun CameraScanScreen(
                                             Text(
                                                 text = task.description,
                                                 fontSize = 11.sp,
-                                                maxLines = 1,
+                                                maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -796,6 +764,7 @@ fun CameraScanScreen(
         TaskDialog(
             initialTask = taskToEdit,
             selectedDate = taskToEdit.date,
+            isFromScanner = true,
             onDismiss = { editingCandidateTask = null },
             onSaveTask = { updatedTask ->
                 viewModel.updateScannedCandidateTask(updatedTask)

@@ -56,6 +56,14 @@ class ScheduleViewModel @JvmOverloads constructor(
         repository.dropTask(taskId)
     }
 
+    fun clearAllTasks() {
+        repository.clearAllTasks()
+    }
+
+    fun deduplicateTasks(): Int {
+        return repository.deduplicateTasks()
+    }
+
     fun toggleTaskCompletion(taskId: String) {
         repository.toggleTaskCompletion(taskId)
     }
