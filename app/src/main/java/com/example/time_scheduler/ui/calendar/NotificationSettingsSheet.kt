@@ -1,9 +1,12 @@
-// NotificationSettingsSheet.kt
 package com.example.time_scheduler.ui.calendar
 
+import android.Manifest
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -64,11 +68,27 @@ fun NotificationSettingsSheet(
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState()
 
-    var selectedLeadTimeMinutes by remember { mutableIntStateOf(15) }
-    var selectedSoundType by remember { mutableStateOf(AlarmSoundType.NOTIFICATION) }
+    var selectedLeadTimeMinutes by remember {
+        mutableIntStateOf(NotificationHelper.getSavedLeadTimeMinutes(context))
+    }
+    var selectedSoundType by remember {
+        mutableStateOf(NotificationHelper.getSavedSoundType(context))
+    }
 
     var currentRingtone by remember { mutableStateOf<Ringtone?>(null) }
     var isPlayingPreview by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            Toast.makeText(
+                context,
+                "Notification permission is required to show task reminders.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -125,16 +145,34 @@ fun NotificationSettingsSheet(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Automated background task reminders",
+                        text = "Background task reminders",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
+            if (!NotificationHelper.canScheduleExactAlarms(context)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Exact alarm permission disabled (alerts may be delayed).",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { NotificationHelper.openExactAlarmSettings(context) }) {
+                        Text("Enable", fontSize = 12.sp)
+                    }
+                }
+            }
+
             Column {
                 Text(
-                    text = "Reminder Lead Time:",
+                    text = "Reminder Time:",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
@@ -148,7 +186,10 @@ fun NotificationSettingsSheet(
                         val isSelected = selectedLeadTimeMinutes == mins
                         FilterChip(
                             selected = isSelected,
-                            onClick = { selectedLeadTimeMinutes = mins },
+                            onClick = {
+                                selectedLeadTimeMinutes = mins
+                                NotificationHelper.savePreferences(context, mins, selectedSoundType)
+                            },
                             label = { Text(label, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer
@@ -227,6 +268,7 @@ fun NotificationSettingsSheet(
                                 currentRingtone?.stop()
                                 isPlayingPreview = false
                                 selectedSoundType = soundType
+                                NotificationHelper.savePreferences(context, selectedLeadTimeMinutes, soundType)
                             },
                             label = { Text(soundType.displayName, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1) },
                             colors = FilterChipDefaults.filterChipColors(
@@ -242,27 +284,41 @@ fun NotificationSettingsSheet(
                     currentRingtone?.stop()
                     isPlayingPreview = false
 
+                    if (!NotificationHelper.hasNotificationPermission(context) &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    ) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        return@Button
+                    }
+
+                    NotificationHelper.savePreferences(context, selectedLeadTimeMinutes, selectedSoundType)
+
                     var scheduledCount = 0
                     tasks.forEach { task ->
                         val updatedTask = task.copy(leadTimeMinutes = selectedLeadTimeMinutes)
-                        val count = NotificationHelper.scheduleTaskDualAlarms(context, updatedTask, soundType = selectedSoundType)
+                        val count = NotificationHelper.scheduleTaskDualAlarms(
+                            context = context,
+                            task = updatedTask,
+                            soundType = selectedSoundType
+                        )
                         if (count > 0) scheduledCount += count
                     }
                     if (scheduledCount > 0) {
                         Toast.makeText(
                             context,
-                            "Scheduled $scheduledCount background alarms with${selectedSoundType.displayName}!",
+                            "Scheduled $scheduledCount background alarms with ${selectedSoundType.displayName}!",
                             Toast.LENGTH_LONG
                         ).show()
                     } else {
                         Toast.makeText(
                             context,
-                            "No upcoming future tasks to schedule for today.",
+                            "No upcoming future tasks to schedule for this day.",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
                     onDismiss()
                 },
+                enabled = tasks.isNotEmpty(),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
@@ -270,7 +326,7 @@ fun NotificationSettingsSheet(
                 Icon(Icons.Default.Alarm, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Schedule Dual Alarms (${tasks.size} Tasks)",
+                    text = if (tasks.isEmpty()) "No Tasks to Schedule" else "Schedule Dual Alarms (${tasks.size} Tasks)",
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -279,6 +335,13 @@ fun NotificationSettingsSheet(
                 onClick = {
                     currentRingtone?.stop()
                     isPlayingPreview = false
+
+                    if (!NotificationHelper.hasNotificationPermission(context) &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    ) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        return@OutlinedButton
+                    }
 
                     NotificationHelper.showReminderNotification(
                         context = context,

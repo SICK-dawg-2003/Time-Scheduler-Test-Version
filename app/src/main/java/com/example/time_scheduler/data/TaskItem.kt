@@ -24,12 +24,19 @@ data class TaskItem(
     val recurringGroupId: String? = null,
     val recurringDays: List<DayOfWeek> = emptyList()
 ) {
+    val isOvernight: Boolean
+        get() = endTime.isBefore(startTime)
+
     val formattedTimeString: String
         get() {
             val formatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
-            return "${startTime.format(formatter)} - ${endTime.format(formatter)}"
+            val suffix = if (isOvernight) " (next day)" else ""
+            return "${startTime.format(formatter)} - ${endTime.format(formatter)}$suffix"
         }
 
     val durationMinutes: Long
-        get() = Duration.between(startTime, endTime).toMinutes()
+        get() {
+            val raw = Duration.between(startTime, endTime).toMinutes()
+            return if (raw <= 0L) raw + (24L * 60L) else raw
+        }
 }

@@ -133,7 +133,9 @@ fun DailyTimelineView(
         return tasks.firstOrNull { task ->
             val startHourOffset = task.startTime.hour + (task.startTime.minute / 60f)
             val topPx = startHourOffset * hourHeightPx
-            val heightPx = ((task.durationMinutes / 60f) * hourHeightPx).coerceAtLeast(minCardHeightPx)
+            val maxVisibleMinutes = ((24f - startHourOffset) * 60f).coerceAtLeast(30f)
+            val clampedMinutes = task.durationMinutes.toFloat().coerceAtMost(maxVisibleMinutes)
+            val heightPx = ((clampedMinutes / 60f) * hourHeightPx).coerceAtLeast(minCardHeightPx)
             adjustedY in topPx..(topPx + heightPx)
         }
     }
@@ -189,8 +191,12 @@ fun DailyTimelineView(
 
     val activeTask = remember(tasks, currentTime) {
         tasks.find { task ->
-            !task.isCompleted &&
-                    (currentTime.isAfter(task.startTime.minusSeconds(1)) && currentTime.isBefore(task.endTime))
+            val isInWindow = if (task.isOvernight) {
+                !currentTime.isBefore(task.startTime)
+            } else {
+                !currentTime.isBefore(task.startTime) && currentTime.isBefore(task.endTime)
+            }
+            !task.isCompleted && isInWindow
         }
     }
 
@@ -435,7 +441,9 @@ fun DailyTimelineView(
         // Live Active Task Banner Card
         if (!isSelectionMode) {
             activeTask?.let { task ->
-                val remainingMinutes = Duration.between(currentTime, task.endTime).toMinutes().coerceAtLeast(0)
+                val rawRemaining = Duration.between(currentTime, task.endTime).toMinutes()
+                val remainingMinutes = (if (task.isOvernight && rawRemaining < 0) rawRemaining + 1440L else rawRemaining)
+                    .coerceAtLeast(0L)
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     shape = RoundedCornerShape(14.dp),
@@ -464,7 +472,7 @@ fun DailyTimelineView(
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Text(
-                                    text = "${task.title}",
+                                    text = task.title,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -494,9 +502,7 @@ fun DailyTimelineView(
             }
         }
 
-        // Tabular 24-Hour Scroll Area:
-        // - Empty hours & time gutter are never intercepted, so verticalScroll always works outside task cards
-        // - Dragging directly on a task card in selection mode triggers swipe-select across cards
+        // Tabular 24-Hour Scroll Area
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -646,7 +652,9 @@ fun TimelineTaskCard(
     val hourHeightPx = with(density) { HOUR_HEIGHT_DP.dp.toPx() }
     val startHourOffset = task.startTime.hour + (task.startTime.minute / 60f)
     val topPx = startHourOffset * hourHeightPx
-    val heightDp = ((task.durationMinutes / 60f) * HOUR_HEIGHT_DP - 6f).coerceAtLeast(54f)
+    val maxVisibleMinutes = ((24f - startHourOffset) * 60f).coerceAtLeast(30f)
+    val clampedDurationMinutes = task.durationMinutes.toFloat().coerceAtMost(maxVisibleMinutes)
+    val heightDp = ((clampedDurationMinutes / 60f) * HOUR_HEIGHT_DP - 6f).coerceAtLeast(54f)
 
     Card(
         modifier = Modifier

@@ -140,7 +140,9 @@ fun TaskDialog(
     val dateFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US) }
     val timeFormatter = remember { DateTimeFormatter.ofPattern("h:mm a", Locale.US) }
 
-    val isTimeInvalid = !endTime.isAfter(startTime)
+    // Allow overnight schedules (e.g. 11:59 PM -> 12:01 AM); only reject identical start & end times
+    val isTimeInvalid = endTime == startTime
+    val isOvernight = endTime.isBefore(startTime)
     val isFormValid = title.isNotBlank() && !isTimeInvalid && (!isRecurring || selectedDays.isNotEmpty())
 
     if (isDeleteConfirmOpen && initialTask != null) {
@@ -319,7 +321,7 @@ fun TaskDialog(
                                 context,
                                 { _, hourOfDay, minute ->
                                     startTime = LocalTime.of(hourOfDay, minute)
-                                    if (!endTime.isAfter(startTime)) {
+                                    if (endTime == startTime) {
                                         endTime = startTime.plusHours(1)
                                     }
                                 },
@@ -373,9 +375,16 @@ fun TaskDialog(
 
                 if (isTimeInvalid) {
                     Text(
-                        text = "End time must be after start time.",
+                        text = "End time cannot be the same as start time.",
                         color = MaterialTheme.colorScheme.error,
                         fontSize = 11.sp
+                    )
+                } else if (isOvernight) {
+                    Text(
+                        text = "Ends next day (${endTime.format(timeFormatter)}).",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
 
