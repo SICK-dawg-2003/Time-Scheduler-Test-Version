@@ -60,10 +60,6 @@ class ScheduleRepository(context: Context? = null) {
         startFirestoreSync()
     }
 
-    /**
-     * Scopes tasks to `users/{uid}/tasks` when signed in via Google / Firebase Auth,
-     * or falls back to the root `tasks` collection when unauthenticated.
-     */
     private fun getTasksCollection(): CollectionReference {
         val uid = runCatching { auth.currentUser?.uid }.getOrNull()
         return if (!uid.isNullOrBlank()) {
@@ -73,10 +69,6 @@ class ScheduleRepository(context: Context? = null) {
         }
     }
 
-    /**
-     * Attaches a real-time Firestore snapshot listener for the active Google account
-     * and mirrors updates to local TaskStorage.
-     */
     fun startFirestoreSync() {
         snapshotListener?.remove()
         val uid = runCatching { auth.currentUser?.uid }.getOrNull()
@@ -89,7 +81,6 @@ class ScheduleRepository(context: Context? = null) {
                     return@addSnapshotListener
                 }
 
-                // Seed cloud storage with local tasks on first sign-in if cloud is empty
                 if (snapshot.isEmpty && _tasks.value.isNotEmpty() && !snapshot.metadata.isFromCache) {
                     syncAllToFirestore(_tasks.value)
                     markSyncedNow(uid)
@@ -108,10 +99,6 @@ class ScheduleRepository(context: Context? = null) {
         }
     }
 
-    /**
-     * Forces an immediate upload of current local tasks to the signed-in user's Firestore path
-     * and refreshes the snapshot listener.
-     */
     fun forceSyncNow() {
         val uid = runCatching { auth.currentUser?.uid }.getOrNull()
         _syncStatus.value = "Syncing..."
@@ -161,21 +148,47 @@ class ScheduleRepository(context: Context? = null) {
         deleteTaskFromFirestore(taskId)
     }
 
+    fun dropTasks(taskIds: Collection<String>): List<String> {
+        val idSet = taskIds.toSet()
+        if (idSet.isEmpty()) return emptyList()
+
+        val removedIds = _tasks.value.filter { it.id in idSet }.map { it.id }
+        if (removedIds.isEmpty()) return emptyList()
+
+        _tasks.update { current ->
+            current.filterNot { it.id in idSet }
+        }
+        recalculateConflicts()
+        saveTasksToStorage()
+        deleteTasksFromFirestore(removedIds)
+        return removedIds
+    }
+
+    fun dropRecurringSeries(recurringGroupId: String): List<String> {
+        if (recurringGroupId.isBlank()) return emptyList()
+
+        val removedIds = _tasks.value
+            .filter { it.recurringGroupId == recurringGroupId }
+            .map { it.id }
+
+        if (removedIds.isEmpty()) return emptyList()
+
+        val idSet = removedIds.toSet()
+        _tasks.update { current ->
+            current.filterNot { it.id in idSet }
+        }
+        recalculateConflicts()
+        saveTasksToStorage()
+        deleteTasksFromFirestore(removedIds)
+        return removedIds
+    }
+
     fun clearAllTasks() {
         val taskIdsToDelete = _tasks.value.map { it.id }
         _tasks.value = emptyList()
         recalculateConflicts()
         saveTasksToStorage()
-        runCatching {
-            val collection = getTasksCollection()
-            for (chunk in taskIdsToDelete.chunked(400)) {
-                val batch = firestore.batch()
-                for (id in chunk) {
-                    batch.delete(collection.document(id))
-                }
-                batch.commit()
-            }
-        }
+        deleteTasksFromFirestore(taskIdsToDelete)
     }
 
     fun deduplicateTasks(): Int {
@@ -251,16 +264,7 @@ class ScheduleRepository(context: Context? = null) {
         saveTasksToStorage()
 
         if (replacedIds.isNotEmpty()) {
-            runCatching {
-                val collection = getTasksCollection()
-                for (chunk in replacedIds.chunked(400)) {
-                    val deleteBatch = firestore.batch()
-                    for (oldId in chunk) {
-                        deleteBatch.delete(collection.document(oldId))
-                    }
-                    deleteBatch.commit()
-                }
-            }
+            deleteTasksFromFirestore(replacedIds)
         }
         syncAllToFirestore(deduplicatedIncoming)
     }
@@ -275,6 +279,20 @@ class ScheduleRepository(context: Context? = null) {
     private fun deleteTaskFromFirestore(taskId: String) {
         runCatching {
             getTasksCollection().document(taskId).delete()
+        }
+    }
+
+    private fun deleteTasksFromFirestore(taskIds: List<String>) {
+        if (taskIds.isEmpty()) return
+        runCatching {
+            val collection = getTasksCollection()
+            for (chunk in taskIds.chunked(400)) {
+                val batch = firestore.batch()
+                for (id in chunk) {
+                    batch.delete(collection.document(id))
+                }
+                batch.commit()
+            }
         }
     }
 

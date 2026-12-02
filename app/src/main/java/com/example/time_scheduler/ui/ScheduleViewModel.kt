@@ -59,6 +59,14 @@ class ScheduleViewModel @JvmOverloads constructor(
         repository.dropTask(taskId)
     }
 
+    fun dropTasks(taskIds: Collection<String>): List<String> {
+        return repository.dropTasks(taskIds)
+    }
+
+    fun dropRecurringSeries(recurringGroupId: String): List<String> {
+        return repository.dropRecurringSeries(recurringGroupId)
+    }
+
     fun clearAllTasks() {
         repository.clearAllTasks()
     }
@@ -99,11 +107,6 @@ class ScheduleViewModel @JvmOverloads constructor(
         _isScanning.value = false
     }
 
-    /**
-     * Imports checked candidate tasks, expanding every weekly recurring subject
-     * across all of its assigned weekdays (MWF, TTH, TTHS/TTHSAT, MW) for [numberOfWeeks]
-     * while preserving [TaskItem.recurringGroupId] and [TaskItem.recurringDays].
-     */
     fun confirmImportScannedTasks(
         tasksToImport: List<TaskItem>,
         numberOfWeeks: Int = 18

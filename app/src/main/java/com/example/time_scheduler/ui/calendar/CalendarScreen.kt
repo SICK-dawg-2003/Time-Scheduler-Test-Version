@@ -403,6 +403,24 @@ fun CalendarScreen(
                                     NotificationHelper.cancelTaskAlarms(context, it)
                                     viewModel.dropTask(it)
                                 },
+                                onDropTasks = { ids ->
+                                    val removedIds = viewModel.dropTasks(ids)
+                                    removedIds.forEach { NotificationHelper.cancelTaskAlarms(context, it) }
+                                    Toast.makeText(
+                                        context,
+                                        "Deleted ${removedIds.size} ${if (removedIds.size == 1) "task" else "tasks"}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                onDropRecurringSeries = { groupId ->
+                                    val removedIds = viewModel.dropRecurringSeries(groupId)
+                                    removedIds.forEach { NotificationHelper.cancelTaskAlarms(context, it) }
+                                    Toast.makeText(
+                                        context,
+                                        "Deleted all ${removedIds.size} weekly occurrences",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
                                 onEditTask = { taskToEdit = it },
                                 onTaskDragged = { task, newTime ->
                                     val updated = task.copy(startTime = newTime)
@@ -496,7 +514,25 @@ fun CalendarScreen(
                         } else {
                             TabularTableView(
                                 tasks = filteredTasks,
-                                onEditTask = { taskToEdit = it }
+                                onEditTask = { taskToEdit = it },
+                                onDropTasks = { ids ->
+                                    val removedIds = viewModel.dropTasks(ids)
+                                    removedIds.forEach { NotificationHelper.cancelTaskAlarms(context, it) }
+                                    Toast.makeText(
+                                        context,
+                                        "Deleted ${removedIds.size} ${if (removedIds.size == 1) "entry" else "entries"}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                onDropRecurringSeries = { groupId ->
+                                    val removedIds = viewModel.dropRecurringSeries(groupId)
+                                    removedIds.forEach { NotificationHelper.cancelTaskAlarms(context, it) }
+                                    Toast.makeText(
+                                        context,
+                                        "Deleted all ${removedIds.size} weekly occurrences",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             )
                         }
                     }
@@ -554,10 +590,8 @@ fun CalendarScreen(
             onSaveRecurringTasks = { generatedTasks ->
                 val oldGroupId = task.recurringGroupId
                 if (oldGroupId != null) {
-                    allTasks.filter { it.recurringGroupId == oldGroupId }.forEach { sibling ->
-                        NotificationHelper.cancelTaskAlarms(context, sibling.id)
-                        viewModel.dropTask(sibling.id)
-                    }
+                    val removedIds = viewModel.dropRecurringSeries(oldGroupId)
+                    removedIds.forEach { NotificationHelper.cancelTaskAlarms(context, it) }
                 } else {
                     NotificationHelper.cancelTaskAlarms(context, task.id)
                     viewModel.dropTask(task.id)
@@ -584,6 +618,22 @@ fun CalendarScreen(
                 Toast.makeText(
                     context,
                     "Removed duplicated tasks; kept '${keepTask.title}' ($count alarms set).",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onDeleteTask = { target ->
+                NotificationHelper.cancelTaskAlarms(context, target.id)
+                viewModel.dropTask(target.id)
+                taskToEdit = null
+                Toast.makeText(context, "Deleted '${target.title}'.", Toast.LENGTH_SHORT).show()
+            },
+            onDeleteRecurringSeries = { groupId ->
+                val removedIds = viewModel.dropRecurringSeries(groupId)
+                removedIds.forEach { NotificationHelper.cancelTaskAlarms(context, it) }
+                taskToEdit = null
+                Toast.makeText(
+                    context,
+                    "Deleted all ${removedIds.size} repeated occurrences of '${task.title}'.",
                     Toast.LENGTH_SHORT
                 ).show()
             }

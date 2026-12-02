@@ -24,12 +24,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -100,7 +105,9 @@ fun TaskDialog(
     onDismiss: () -> Unit,
     onSaveTask: (TaskItem) -> Unit,
     onSaveRecurringTasks: (List<TaskItem>) -> Unit = {},
-    onBreakRecurrence: (keepTask: TaskItem, oldGroupId: String) -> Unit = { task, _ -> onSaveTask(task) }
+    onBreakRecurrence: (keepTask: TaskItem, oldGroupId: String) -> Unit = { task, _ -> onSaveTask(task) },
+    onDeleteTask: ((TaskItem) -> Unit)? = null,
+    onDeleteRecurringSeries: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isEditing = initialTask != null
@@ -113,11 +120,11 @@ fun TaskDialog(
     var endTime by remember { mutableStateOf(initialTask?.endTime ?: LocalTime.of(9, 0)) }
     var selectedCategory by remember { mutableStateOf(initialTask?.category ?: Category.STUDY) }
 
-    // Automatically toggled ON whenever the task belongs to a recurring series OR has OCR-detected days (MWF, TTH, TTHS/TTHSAT)
     var isRecurring by remember {
         mutableStateOf(existingGroupId != null || !initialTask?.recurringDays.isNullOrEmpty())
     }
     var repeatWeeks by remember { mutableIntStateOf(16) }
+    var isDeleteConfirmOpen by remember { mutableStateOf(false) }
 
     val selectedDays = remember {
         mutableStateListOf<DayOfWeek>().apply {
@@ -136,13 +143,119 @@ fun TaskDialog(
     val isTimeInvalid = !endTime.isAfter(startTime)
     val isFormValid = title.isNotBlank() && !isTimeInvalid && (!isRecurring || selectedDays.isNotEmpty())
 
+    if (isDeleteConfirmOpen && initialTask != null) {
+        AlertDialog(
+            onDismissRequest = { isDeleteConfirmOpen = false },
+            title = {
+                Text(
+                    text = if (existingGroupId != null) "Delete Recurring Task" else "Delete Task",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (existingGroupId != null) {
+                            "'${initialTask.title}' repeats weekly. Choose what you want to delete:"
+                        } else {
+                            "Are you sure you want to delete '${initialTask.title}'?"
+                        }
+                    )
+
+                    if (existingGroupId != null && onDeleteRecurringSeries != null) {
+                        Button(
+                            onClick = {
+                                isDeleteConfirmOpen = false
+                                onDeleteRecurringSeries(existingGroupId)
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteSweep,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Delete All Weekly Occurrences", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    if (onDeleteTask != null) {
+                        if (existingGroupId != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    isDeleteConfirmOpen = false
+                                    onDeleteTask(initialTask)
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Delete This Occurrence Only")
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    isDeleteConfirmOpen = false
+                                    onDeleteTask(initialTask)
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Delete Task", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { isDeleteConfirmOpen = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(
-                text = if (isEditing) "Edit Task" else "New Task",
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (isEditing) "Edit Task" else "New Task",
+                    fontWeight = FontWeight.Bold
+                )
+                if (isEditing && !isFromScanner && (onDeleteTask != null || onDeleteRecurringSeries != null)) {
+                    IconButton(
+                        onClick = { isDeleteConfirmOpen = true },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Delete Task",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
         },
         text = {
             Column(
@@ -418,8 +531,6 @@ fun TaskDialog(
                         val daysSnapshot = selectedDays.distinct()
 
                         if (isFromScanner) {
-                            // Keep a single candidate item in the scanner review list;
-                            // ScheduleViewModel expands it across all selected days upon Import.
                             val primaryDow = daysSnapshot.first()
                             val weekStart = taskDate.minusDays((taskDate.dayOfWeek.value % 7).toLong())
                             val alignedDate = weekStart.plusDays((primaryDow.value % 7).toLong())
