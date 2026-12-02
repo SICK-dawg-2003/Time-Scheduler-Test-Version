@@ -5,6 +5,7 @@ import com.example.time_scheduler.data.Category
 import com.example.time_scheduler.data.TaskItem
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
 import java.util.UUID
@@ -53,10 +54,27 @@ class TaskStorage(context: Context) {
             put("isSyncedGoogle", isSyncedGoogle)
             put("isSyncedOutlook", isSyncedOutlook)
             put("bufferMinutes", bufferMinutes)
+            put("recurringGroupId", recurringGroupId ?: JSONObject.NULL)
+            put("recurringDays", JSONArray(recurringDays.map { it.name }))
         }
     }
 
     private fun taskItemFromJson(json: JSONObject): TaskItem {
+        val groupId = if (json.isNull("recurringGroupId")) {
+            null
+        } else {
+            json.optString("recurringGroupId", "").takeIf { it.isNotBlank() }
+        }
+
+        val daysList = mutableListOf<DayOfWeek>()
+        val daysJson = json.optJSONArray("recurringDays")
+        if (daysJson != null) {
+            for (i in 0 until daysJson.length()) {
+                val dayStr = daysJson.optString(i, "")
+                runCatching { DayOfWeek.valueOf(dayStr) }.getOrNull()?.let { daysList.add(it) }
+            }
+        }
+
         return TaskItem(
             id = json.optString("id", UUID.randomUUID().toString()),
             title = json.optString("title", "Untitled Task"),
@@ -68,7 +86,9 @@ class TaskStorage(context: Context) {
             isCompleted = json.optBoolean("isCompleted", false),
             isSyncedGoogle = json.optBoolean("isSyncedGoogle", false),
             isSyncedOutlook = json.optBoolean("isSyncedOutlook", false),
-            bufferMinutes = json.optInt("bufferMinutes", 15)
+            bufferMinutes = json.optInt("bufferMinutes", 15),
+            recurringGroupId = groupId,
+            recurringDays = daysList
         )
     }
 

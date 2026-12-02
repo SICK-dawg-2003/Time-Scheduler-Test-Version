@@ -1,5 +1,6 @@
 package com.example.time_scheduler.data
 
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
 
@@ -15,10 +16,15 @@ data class FirestoreTaskDto(
     val isSyncedGoogle: Boolean = false,
     val isSyncedOutlook: Boolean = false,
     val bufferMinutes: Int = 15,
-    val leadTimeMinutes: Int = 15
+    val leadTimeMinutes: Int = 15,
+    val recurringGroupId: String? = null,
+    val recurringDays: List<String> = emptyList()
 ) {
     fun toTaskItem(): TaskItem? {
         return try {
+            val parsedDays = recurringDays.mapNotNull { dayName ->
+                runCatching { DayOfWeek.valueOf(dayName.uppercase()) }.getOrNull()
+            }
             TaskItem(
                 id = id,
                 title = title,
@@ -31,7 +37,9 @@ data class FirestoreTaskDto(
                 isSyncedGoogle = isSyncedGoogle,
                 isSyncedOutlook = isSyncedOutlook,
                 bufferMinutes = bufferMinutes,
-                leadTimeMinutes = leadTimeMinutes
+                leadTimeMinutes = leadTimeMinutes,
+                recurringGroupId = recurringGroupId?.takeIf { it.isNotBlank() },
+                recurringDays = parsedDays
             )
         } catch (_: Exception) {
             null
@@ -51,7 +59,9 @@ data class FirestoreTaskDto(
             isSyncedGoogle = task.isSyncedGoogle,
             isSyncedOutlook = task.isSyncedOutlook,
             bufferMinutes = task.bufferMinutes,
-            leadTimeMinutes = task.leadTimeMinutes
+            leadTimeMinutes = task.leadTimeMinutes,
+            recurringGroupId = task.recurringGroupId,
+            recurringDays = task.recurringDays.map { it.name }
         )
     }
 }

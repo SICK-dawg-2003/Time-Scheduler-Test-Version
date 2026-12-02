@@ -102,6 +102,7 @@ import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.time.DayOfWeek
 import java.time.format.TextStyle
 import java.util.Locale
 import java.util.concurrent.ExecutorService
@@ -606,7 +607,7 @@ fun CameraScanScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Tap any item to edit before importing",
+                                text = "Tap any item to review weekly days before importing",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -643,9 +644,13 @@ fun CameraScanScreen(
                     ) {
                         items(candidateTasks) { task ->
                             val isChecked = selectedTasks.contains(task)
-                            val dayShort = task.date.dayOfWeek
-                                .getDisplayName(TextStyle.SHORT, Locale.getDefault())
-                                .uppercase()
+                            val dayBadgeText = if (task.recurringDays.isNotEmpty()) {
+                                formatRecurringDaysCode(task.recurringDays)
+                            } else {
+                                task.date.dayOfWeek
+                                    .getDisplayName(TextStyle.SHORT, Locale.getDefault())
+                                    .uppercase()
+                            }
 
                             Card(
                                 modifier = Modifier
@@ -707,7 +712,7 @@ fun CameraScanScreen(
                                         }
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
-                                            text = "$dayShort • ${task.formattedTimeString}",
+                                            text = "$dayBadgeText • ${task.formattedTimeString}",
                                             fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.primary,
                                             fontWeight = FontWeight.SemiBold
@@ -756,7 +761,7 @@ fun CameraScanScreen(
                                 viewModel.confirmImportScannedTasks(tasksToImport)
                                 Toast.makeText(
                                     context,
-                                    "Imported ${tasksToImport.size} ${if (tasksToImport.size == 1) "task" else "tasks"}!",
+                                    "Imported ${tasksToImport.size} ${if (tasksToImport.size == 1) "subject" else "subjects"}!",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             },
@@ -787,13 +792,8 @@ fun CameraScanScreen(
             },
             onSaveRecurringTasks = { generatedTasks ->
                 generatedTasks.firstOrNull()?.let { viewModel.updateScannedCandidateTask(it) }
-                generatedTasks.drop(1).forEach { viewModel.addTask(it) }
                 editingCandidateTask = null
-                Toast.makeText(
-                    context,
-                    "Updated & scheduled ${generatedTasks.size} occurrences!",
-                    Toast.LENGTH_SHORT
-                ).show()
+                Toast.makeText(context, "Scanned weekly days updated!", Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -802,6 +802,19 @@ fun CameraScanScreen(
         onDispose {
             cameraExecutor.shutdown()
         }
+    }
+}
+
+private fun formatRecurringDaysCode(days: List<DayOfWeek>): String {
+    val set = days.toSet()
+    return when {
+        set == setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY) -> "MWF (Weekly)"
+        set == setOf(DayOfWeek.TUESDAY, DayOfWeek.THURSDAY, DayOfWeek.SATURDAY) -> "TTHS (Weekly)"
+        set == setOf(DayOfWeek.TUESDAY, DayOfWeek.THURSDAY) -> "TTH (Weekly)"
+        set == setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY) -> "MW (Weekly)"
+        else -> days.joinToString("/") {
+            it.getDisplayName(TextStyle.SHORT, Locale.US).uppercase(Locale.US)
+        } + " (Weekly)"
     }
 }
 

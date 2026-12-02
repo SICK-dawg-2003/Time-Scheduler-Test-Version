@@ -113,8 +113,10 @@ fun TaskDialog(
     var endTime by remember { mutableStateOf(initialTask?.endTime ?: LocalTime.of(9, 0)) }
     var selectedCategory by remember { mutableStateOf(initialTask?.category ?: Category.STUDY) }
 
-    // Automatically toggled ON whenever the selected task is part of a duplicated/recurring series
-    var isRecurring by remember { mutableStateOf(existingGroupId != null) }
+    // Automatically toggled ON whenever the task belongs to a recurring series OR has OCR-detected days (MWF, TTH, TTHS/TTHSAT)
+    var isRecurring by remember {
+        mutableStateOf(existingGroupId != null || !initialTask?.recurringDays.isNullOrEmpty())
+    }
     var repeatWeeks by remember { mutableIntStateOf(16) }
 
     val selectedDays = remember {
@@ -326,7 +328,7 @@ fun TaskDialog(
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium
                                     )
-                                    if (existingGroupId != null && !isRecurring) {
+                                    if (existingGroupId != null && !isRecurring && !isFromScanner) {
                                         Text(
                                             text = "Saving will remove all other duplicated occurrences",
                                             fontSize = 10.sp,
@@ -413,41 +415,56 @@ fun TaskDialog(
 
                     if (isRecurring && selectedDays.isNotEmpty()) {
                         val sharedGroupId = existingGroupId ?: UUID.randomUUID().toString()
-                        val daysSnapshot = selectedDays.toList()
-                        val generated = mutableListOf<TaskItem>()
-                        val weekStart = taskDate.minusDays((taskDate.dayOfWeek.value % 7).toLong())
+                        val daysSnapshot = selectedDays.distinct()
 
-                        for (weekOffset in 0 until repeatWeeks) {
-                            for (dow in daysSnapshot) {
-                                val occurrenceDate = weekStart
-                                    .plusWeeks(weekOffset.toLong())
-                                    .plusDays((dow.value % 7).toLong())
-                                if (!occurrenceDate.isBefore(taskDate)) {
-                                    val isCurrentItem = initialTask != null && occurrenceDate == initialTask.date
-                                    generated.add(
-                                        baseTask.copy(
-                                            id = if (isCurrentItem) initialTask.id else UUID.randomUUID().toString(),
-                                            date = occurrenceDate,
-                                            recurringGroupId = sharedGroupId,
-                                            recurringDays = daysSnapshot
-                                        )
-                                    )
-                                }
-                            }
-                        }
-
-                        if (generated.isNotEmpty()) {
-                            onSaveRecurringTasks(generated)
-                        } else {
+                        if (isFromScanner) {
+                            // Keep a single candidate item in the scanner review list;
+                            // ScheduleViewModel expands it across all selected days upon Import.
+                            val primaryDow = daysSnapshot.first()
+                            val weekStart = taskDate.minusDays((taskDate.dayOfWeek.value % 7).toLong())
+                            val alignedDate = weekStart.plusDays((primaryDow.value % 7).toLong())
                             onSaveTask(
                                 baseTask.copy(
+                                    date = alignedDate,
                                     recurringGroupId = sharedGroupId,
                                     recurringDays = daysSnapshot
                                 )
                             )
+                        } else {
+                            val generated = mutableListOf<TaskItem>()
+                            val weekStart = taskDate.minusDays((taskDate.dayOfWeek.value % 7).toLong())
+
+                            for (weekOffset in 0 until repeatWeeks) {
+                                for (dow in daysSnapshot) {
+                                    val occurrenceDate = weekStart
+                                        .plusWeeks(weekOffset.toLong())
+                                        .plusDays((dow.value % 7).toLong())
+                                    if (!occurrenceDate.isBefore(taskDate)) {
+                                        val isCurrentItem = initialTask != null && occurrenceDate == initialTask.date
+                                        generated.add(
+                                            baseTask.copy(
+                                                id = if (isCurrentItem) initialTask.id else UUID.randomUUID().toString(),
+                                                date = occurrenceDate,
+                                                recurringGroupId = sharedGroupId,
+                                                recurringDays = daysSnapshot
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (generated.isNotEmpty()) {
+                                onSaveRecurringTasks(generated)
+                            } else {
+                                onSaveTask(
+                                    baseTask.copy(
+                                        recurringGroupId = sharedGroupId,
+                                        recurringDays = daysSnapshot
+                                    )
+                                )
+                            }
                         }
-                    } else if (existingGroupId != null && !isRecurring) {
-                        // Turned OFF on a duplicated task: keep only this task & remove all siblings in the group
+                    } else if (existingGroupId != null && !isRecurring && !isFromScanner) {
                         val unlinkedTask = baseTask.copy(
                             recurringGroupId = null,
                             recurringDays = emptyList()

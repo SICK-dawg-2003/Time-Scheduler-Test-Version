@@ -167,12 +167,14 @@ class ScheduleRepository(context: Context? = null) {
         recalculateConflicts()
         saveTasksToStorage()
         runCatching {
-            val batch = firestore.batch()
             val collection = getTasksCollection()
-            for (id in taskIdsToDelete) {
-                batch.delete(collection.document(id))
+            for (chunk in taskIdsToDelete.chunked(400)) {
+                val batch = firestore.batch()
+                for (id in chunk) {
+                    batch.delete(collection.document(id))
+                }
+                batch.commit()
             }
-            batch.commit()
         }
     }
 
@@ -225,12 +227,42 @@ class ScheduleRepository(context: Context? = null) {
     }
 
     fun importScannedTasks(scannedTasks: List<TaskItem>) {
+        if (scannedTasks.isEmpty()) return
+
+        val incomingKeys = scannedTasks.map {
+            "${it.title.trim().lowercase()}_${it.date}_${it.startTime}"
+        }.toSet()
+
+        val deduplicatedIncoming = scannedTasks.distinctBy {
+            "${it.title.trim().lowercase()}_${it.date}_${it.startTime}"
+        }
+
+        val replacedIds = _tasks.value
+            .filter { "${it.title.trim().lowercase()}_${it.date}_${it.startTime}" in incomingKeys }
+            .map { it.id }
+
         _tasks.update { current ->
-            (current + scannedTasks).sortedBy { it.startTime }
+            val keptExisting = current.filterNot {
+                "${it.title.trim().lowercase()}_${it.date}_${it.startTime}" in incomingKeys
+            }
+            (keptExisting + deduplicatedIncoming).sortedBy { it.startTime }
         }
         recalculateConflicts()
         saveTasksToStorage()
-        syncAllToFirestore(scannedTasks)
+
+        if (replacedIds.isNotEmpty()) {
+            runCatching {
+                val collection = getTasksCollection()
+                for (chunk in replacedIds.chunked(400)) {
+                    val deleteBatch = firestore.batch()
+                    for (oldId in chunk) {
+                        deleteBatch.delete(collection.document(oldId))
+                    }
+                    deleteBatch.commit()
+                }
+            }
+        }
+        syncAllToFirestore(deduplicatedIncoming)
     }
 
     private fun upsertTaskToFirestore(task: TaskItem) {
@@ -249,13 +281,15 @@ class ScheduleRepository(context: Context? = null) {
     private fun syncAllToFirestore(tasksToSync: List<TaskItem>) {
         if (tasksToSync.isEmpty()) return
         runCatching {
-            val batch = firestore.batch()
             val collection = getTasksCollection()
-            for (task in tasksToSync) {
-                val docRef = collection.document(task.id)
-                batch.set(docRef, FirestoreTaskDto.fromTaskItem(task))
+            for (chunk in tasksToSync.chunked(400)) {
+                val batch = firestore.batch()
+                for (task in chunk) {
+                    val docRef = collection.document(task.id)
+                    batch.set(docRef, FirestoreTaskDto.fromTaskItem(task))
+                }
+                batch.commit()
             }
-            batch.commit()
         }
     }
 

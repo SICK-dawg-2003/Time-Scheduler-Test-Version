@@ -100,8 +100,9 @@ class ScheduleViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Imports checked candidate tasks, automatically expanding any weekly recurring entries
-     * (MWF, TTHS, TTH, MW) across the semester while importing single-day tasks once.
+     * Imports checked candidate tasks, expanding every weekly recurring subject
+     * across all of its assigned weekdays (MWF, TTH, TTHS/TTHSAT, MW) for [numberOfWeeks]
+     * while preserving [TaskItem.recurringGroupId] and [TaskItem.recurringDays].
      */
     fun confirmImportScannedTasks(
         tasksToImport: List<TaskItem>,
@@ -115,26 +116,45 @@ class ScheduleViewModel @JvmOverloads constructor(
 
         for (task in tasksToImport) {
             val metadata = entryById[task.id]
-            if (metadata?.isWeeklyRecurring == true) {
-                recurringTasks.add(task)
+            val hasRecurringDays = task.recurringDays.isNotEmpty() ||
+                    task.recurringGroupId != null ||
+                    metadata?.isWeeklyRecurring == true
+
+            if (hasRecurringDays) {
+                val resolvedDays = task.recurringDays.ifEmpty {
+                    metadata?.assignedDaysOfWeek.orEmpty().ifEmpty { listOf(task.date.dayOfWeek) }
+                }
+                recurringTasks.add(
+                    task.copy(
+                        recurringGroupId = task.recurringGroupId ?: UUID.randomUUID().toString(),
+                        recurringDays = resolvedDays
+                    )
+                )
             } else {
-                singleTasks.add(task)
+                singleTasks.add(
+                    task.copy(
+                        recurringGroupId = null,
+                        recurringDays = emptyList()
+                    )
+                )
             }
         }
 
+        val allTasksToPersist = mutableListOf<TaskItem>()
+        allTasksToPersist.addAll(singleTasks)
+
         if (recurringTasks.isNotEmpty()) {
-            confirmImportScannedTasksWithRecurrence(
-                tasksToImport = recurringTasks,
-                targetWeekReferenceDate = selectedDate.value,
-                repeatEveryWeek = true,
-                numberOfWeeks = numberOfWeeks
+            allTasksToPersist.addAll(
+                buildExpandedRecurringTasks(
+                    tasksToImport = recurringTasks,
+                    targetWeekReferenceDate = selectedDate.value,
+                    repeatEveryWeek = true,
+                    numberOfWeeks = numberOfWeeks
+                )
             )
         }
 
-        if (singleTasks.isNotEmpty()) {
-            repository.importScannedTasks(singleTasks)
-        }
-
+        repository.importScannedTasks(allTasksToPersist)
         clearScannedCandidates()
     }
 
@@ -146,36 +166,80 @@ class ScheduleViewModel @JvmOverloads constructor(
     ) {
         if (tasksToImport.isEmpty()) return
 
-        val startSunday = targetWeekReferenceDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
-        val totalWeeks = if (repeatEveryWeek) numberOfWeeks.coerceIn(1, 52) else 1
-        val expandedTasks = mutableListOf<TaskItem>()
-
-        for (weekOffset in 0 until totalWeeks) {
-            val currentWeekSunday = startSunday.plusWeeks(weekOffset.toLong())
-
-            for (task in tasksToImport) {
-                val dayOffset = task.date.dayOfWeek.value % 7
-                val resolvedDate = currentWeekSunday.plusDays(dayOffset.toLong())
-
-                expandedTasks.add(
-                    task.copy(
-                        id = UUID.randomUUID().toString(),
-                        date = resolvedDate
-                    )
-                )
-            }
-        }
+        val expandedTasks = buildExpandedRecurringTasks(
+            tasksToImport = tasksToImport,
+            targetWeekReferenceDate = targetWeekReferenceDate,
+            repeatEveryWeek = repeatEveryWeek,
+            numberOfWeeks = numberOfWeeks
+        )
 
         repository.importScannedTasks(expandedTasks)
         clearScannedCandidates()
     }
 
+    private fun buildExpandedRecurringTasks(
+        tasksToImport: List<TaskItem>,
+        targetWeekReferenceDate: LocalDate,
+        repeatEveryWeek: Boolean,
+        numberOfWeeks: Int
+    ): List<TaskItem> {
+        val startSunday = targetWeekReferenceDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
+        val totalWeeks = if (repeatEveryWeek) numberOfWeeks.coerceIn(1, 52) else 1
+        val expandedTasks = mutableListOf<TaskItem>()
+
+        for (task in tasksToImport) {
+            val daysToSchedule = task.recurringDays.distinct().ifEmpty { listOf(task.date.dayOfWeek) }
+            val sharedGroupId = task.recurringGroupId ?: UUID.randomUUID().toString()
+
+            for (weekOffset in 0 until totalWeeks) {
+                val currentWeekSunday = startSunday.plusWeeks(weekOffset.toLong())
+
+                for (dow in daysToSchedule) {
+                    val dayOffset = dow.value % 7
+                    val resolvedDate = currentWeekSunday.plusDays(dayOffset.toLong())
+
+                    expandedTasks.add(
+                        task.copy(
+                            id = UUID.randomUUID().toString(),
+                            date = resolvedDate,
+                            recurringGroupId = sharedGroupId,
+                            recurringDays = daysToSchedule
+                        )
+                    )
+                }
+            }
+        }
+
+        return expandedTasks
+    }
+
     fun updateScannedCandidateTask(updatedTask: TaskItem) {
+        val isRecurring = updatedTask.recurringDays.isNotEmpty() || updatedTask.recurringGroupId != null
+        val normalizedTask = if (isRecurring) {
+            updatedTask.copy(
+                recurringGroupId = updatedTask.recurringGroupId ?: UUID.randomUUID().toString(),
+                recurringDays = updatedTask.recurringDays.distinct().ifEmpty { listOf(updatedTask.date.dayOfWeek) }
+            )
+        } else {
+            updatedTask.copy(
+                recurringGroupId = null,
+                recurringDays = emptyList()
+            )
+        }
+
         _scannedCandidateTasks.value = _scannedCandidateTasks.value.map { task ->
-            if (task.id == updatedTask.id) updatedTask else task
+            if (task.id == normalizedTask.id) normalizedTask else task
         }
         _scannedEntries.value = _scannedEntries.value.map { entry ->
-            if (entry.task.id == updatedTask.id) entry.copy(task = updatedTask) else entry
+            if (entry.task.id == normalizedTask.id) {
+                entry.copy(
+                    task = normalizedTask,
+                    isWeeklyRecurring = isRecurring,
+                    assignedDaysOfWeek = normalizedTask.recurringDays.ifEmpty { listOf(normalizedTask.date.dayOfWeek) }
+                )
+            } else {
+                entry
+            }
         }
     }
 
