@@ -30,6 +30,9 @@ class ScheduleViewModel @JvmOverloads constructor(
     val selectedCategoryFilter: StateFlow<Category?> = repository.selectedCategoryFilter
     val syncStatus: StateFlow<String> = repository.syncStatus
 
+    private val _scannedEntries = MutableStateFlow<List<ScheduleTextParser.ParsedScheduleEntry>>(emptyList())
+    val scannedEntries: StateFlow<List<ScheduleTextParser.ParsedScheduleEntry>> = _scannedEntries.asStateFlow()
+
     private val _scannedCandidateTasks = MutableStateFlow<List<TaskItem>>(emptyList())
     val scannedCandidateTasks: StateFlow<List<TaskItem>> = _scannedCandidateTasks.asStateFlow()
 
@@ -82,21 +85,57 @@ class ScheduleViewModel @JvmOverloads constructor(
 
     fun processScannedImageText(rawText: String) {
         _isScanning.value = true
-        val candidates = textParser.parseScannedText(rawText, selectedDate.value)
-        _scannedCandidateTasks.value = candidates
+        val entries = textParser.parseScannedTextWithRecurrence(rawText, selectedDate.value)
+        _scannedEntries.value = entries
+        _scannedCandidateTasks.value = entries.map { it.task }
         _isScanning.value = false
     }
 
     fun processVisionTextHierarchy(visionText: Text) {
         _isScanning.value = true
-        val candidates = textParser.parseVisionTextHierarchy(visionText, selectedDate.value)
-        _scannedCandidateTasks.value = candidates
+        val entries = textParser.parseVisionTextWithRecurrence(visionText, selectedDate.value)
+        _scannedEntries.value = entries
+        _scannedCandidateTasks.value = entries.map { it.task }
         _isScanning.value = false
     }
 
-    fun confirmImportScannedTasks(tasksToImport: List<TaskItem>) {
-        repository.importScannedTasks(tasksToImport)
-        _scannedCandidateTasks.value = emptyList()
+    /**
+     * Imports checked candidate tasks, automatically expanding any weekly recurring entries
+     * (MWF, TTHS, TTH, MW) across the semester while importing single-day tasks once.
+     */
+    fun confirmImportScannedTasks(
+        tasksToImport: List<TaskItem>,
+        numberOfWeeks: Int = 18
+    ) {
+        if (tasksToImport.isEmpty()) return
+
+        val entryById = _scannedEntries.value.associateBy { it.task.id }
+        val recurringTasks = mutableListOf<TaskItem>()
+        val singleTasks = mutableListOf<TaskItem>()
+
+        for (task in tasksToImport) {
+            val metadata = entryById[task.id]
+            if (metadata?.isWeeklyRecurring == true) {
+                recurringTasks.add(task)
+            } else {
+                singleTasks.add(task)
+            }
+        }
+
+        if (recurringTasks.isNotEmpty()) {
+            confirmImportScannedTasksWithRecurrence(
+                tasksToImport = recurringTasks,
+                targetWeekReferenceDate = selectedDate.value,
+                repeatEveryWeek = true,
+                numberOfWeeks = numberOfWeeks
+            )
+        }
+
+        if (singleTasks.isNotEmpty()) {
+            repository.importScannedTasks(singleTasks)
+        }
+
+        clearScannedCandidates()
     }
 
     fun confirmImportScannedTasksWithRecurrence(
@@ -128,16 +167,20 @@ class ScheduleViewModel @JvmOverloads constructor(
         }
 
         repository.importScannedTasks(expandedTasks)
-        _scannedCandidateTasks.value = emptyList()
+        clearScannedCandidates()
     }
 
     fun updateScannedCandidateTask(updatedTask: TaskItem) {
         _scannedCandidateTasks.value = _scannedCandidateTasks.value.map { task ->
             if (task.id == updatedTask.id) updatedTask else task
         }
+        _scannedEntries.value = _scannedEntries.value.map { entry ->
+            if (entry.task.id == updatedTask.id) entry.copy(task = updatedTask) else entry
+        }
     }
 
     fun clearScannedCandidates() {
+        _scannedEntries.value = emptyList()
         _scannedCandidateTasks.value = emptyList()
     }
 }

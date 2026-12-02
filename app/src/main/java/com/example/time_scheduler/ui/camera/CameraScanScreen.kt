@@ -3,7 +3,13 @@ package com.example.time_scheduler.ui.camera
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -100,6 +106,8 @@ import java.time.format.TextStyle
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 @Composable
 fun CameraScanScreen(
@@ -159,7 +167,7 @@ fun CameraScanScreen(
             val gmsResult = GmsDocumentScanningResult.fromActivityResultIntent(result.data)
             gmsResult?.pages?.firstOrNull()?.imageUri?.let { cleanImageUri ->
                 try {
-                    val inputImage = InputImage.fromFilePath(context, cleanImageUri)
+                    val inputImage = createHighDpiInputImage(context, cleanImageUri)
                     Toast.makeText(context, "Analyzing clean document text hierarchy...", Toast.LENGTH_SHORT).show()
                     textRecognizer.process(inputImage)
                         .addOnSuccessListener { visionText ->
@@ -180,7 +188,7 @@ fun CameraScanScreen(
     ) { uri ->
         uri?.let { selectedUri ->
             try {
-                val image = InputImage.fromFilePath(context, selectedUri)
+                val image = createHighDpiInputImage(context, selectedUri)
                 Toast.makeText(context, "Scanning text from selected image...", Toast.LENGTH_SHORT).show()
                 textRecognizer.process(image)
                     .addOnSuccessListener { visionText ->
@@ -329,25 +337,32 @@ fun CameraScanScreen(
                     }
                 }
 
-                // Viewfinder Framing Guide
+                // Expanded Viewfinder Framing Guide
                 if (candidateTasks.isEmpty()) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 24.dp)
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(
+                                top = 68.dp,
+                                bottom = 116.dp,
+                                start = 14.dp,
+                                end = 14.dp
+                            )
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(220.dp)
+                                .weight(1f)
                                 .border(
                                     width = 2.dp,
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
                                     shape = RoundedCornerShape(18.dp)
                                 )
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                         Surface(
-                            color = Color.Black.copy(alpha = 0.6f),
+                            color = Color.Black.copy(alpha = 0.65f),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text(
@@ -738,8 +753,7 @@ fun CameraScanScreen(
                         Button(
                             onClick = {
                                 val tasksToImport = selectedTasks.toList()
-                                tasksToImport.forEach { viewModel.addTask(it) }
-                                viewModel.clearScannedCandidates()
+                                viewModel.confirmImportScannedTasks(tasksToImport)
                                 Toast.makeText(
                                     context,
                                     "Imported ${tasksToImport.size} ${if (tasksToImport.size == 1) "task" else "tasks"}!",
@@ -789,6 +803,37 @@ fun CameraScanScreen(
             cameraExecutor.shutdown()
         }
     }
+}
+
+/**
+ * Decodes an image URI at full resolution and upscales low-resolution screenshots
+ * (mimicking 220+ DPI rendering) so small characters like colons, hyphens, and "(lab)"
+ * remain sharp for ML Kit bounding-box recognition.
+ */
+@Suppress("DEPRECATION")
+private fun createHighDpiInputImage(context: Context, uri: Uri): InputImage {
+    val rawBitmap: Bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val source = ImageDecoder.createSource(context.contentResolver, uri)
+        ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.isMutableRequired = true
+        }
+    } else {
+        MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+    }
+
+    val minDimension = min(rawBitmap.width, rawBitmap.height)
+    val targetMinDimension = 1600
+    val processedBitmap = if (minDimension in 1 until targetMinDimension) {
+        val scaleFactor = (targetMinDimension.toFloat() / minDimension.toFloat()).coerceAtMost(3.0f)
+        val scaledWidth = (rawBitmap.width * scaleFactor).roundToInt()
+        val scaledHeight = (rawBitmap.height * scaleFactor).roundToInt()
+        Bitmap.createScaledBitmap(rawBitmap, scaledWidth, scaledHeight, true)
+    } else {
+        rawBitmap
+    }
+
+    return InputImage.fromBitmap(processedBitmap, 0)
 }
 
 @SuppressLint("ClickableViewAccessibility")

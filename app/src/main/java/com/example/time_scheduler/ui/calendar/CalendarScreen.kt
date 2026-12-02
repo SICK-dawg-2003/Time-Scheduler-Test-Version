@@ -1,3 +1,4 @@
+// CalendarScreen.kt
 package com.example.time_scheduler.ui.calendar
 
 import android.Manifest
@@ -218,8 +219,6 @@ fun CalendarScreen(
             }
         ) {
             if (currentViewMode == CalendarViewMode.DAY) {
-                // Day View Top Bar:
-                // [☰] >> [(Date)] >> [Month Year ⌄] >> [📅] [Night/Day] [Day]
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -363,7 +362,7 @@ fun CalendarScreen(
                     onToggleDarkMode = onToggleDarkMode,
                     onNotificationClick = { isNotificationSheetOpen = true },
                     onShareClick = {
-                        val taskSummary = filteredTasks.joinToString("\n") { "- ${it.title} (${it.startTime} -${it.endTime})" }
+                        val taskSummary = filteredTasks.joinToString("\n") { "- ${it.title} (${it.startTime} - ${it.endTime})" }
                         val sendIntent = Intent().apply {
                             action = Intent.ACTION_SEND
                             putExtra(Intent.EXTRA_TEXT, "Schedule for $selectedDate:\n$taskSummary")
@@ -379,7 +378,6 @@ fun CalendarScreen(
                 Spacer(modifier = Modifier.height(4.dp))
             }
 
-            // Main Content Area
             Box(
                 modifier = if (isLandscape) Modifier.height(550.dp) else Modifier.weight(1f)
             ) {
@@ -535,7 +533,7 @@ fun CalendarScreen(
                 isShowAddDialog = false
                 Toast.makeText(
                     context,
-                    "Scheduled '${generatedTasks.first().title}' across${generatedTasks.size} occurrences!",
+                    "Scheduled '${generatedTasks.first().title}' across ${generatedTasks.size} occurrences!",
                     Toast.LENGTH_SHORT
                 ).show()
             }
@@ -554,17 +552,38 @@ fun CalendarScreen(
                 Toast.makeText(context, "Task '${updatedTask.title}' updated ($count alarms set)!", Toast.LENGTH_SHORT).show()
             },
             onSaveRecurringTasks = { generatedTasks ->
-                generatedTasks.firstOrNull()?.let { primary ->
-                    viewModel.updateTask(primary)
+                val oldGroupId = task.recurringGroupId
+                if (oldGroupId != null) {
+                    allTasks.filter { it.recurringGroupId == oldGroupId }.forEach { sibling ->
+                        NotificationHelper.cancelTaskAlarms(context, sibling.id)
+                        viewModel.dropTask(sibling.id)
+                    }
+                } else {
+                    NotificationHelper.cancelTaskAlarms(context, task.id)
+                    viewModel.dropTask(task.id)
                 }
-                generatedTasks.drop(1).forEach { extraTask ->
-                    viewModel.addTask(extraTask)
+                generatedTasks.forEach { occurrence ->
+                    viewModel.addTask(occurrence)
+                    NotificationHelper.scheduleTaskDualAlarms(context, occurrence)
                 }
-                generatedTasks.forEach { NotificationHelper.scheduleTaskDualAlarms(context, it) }
                 taskToEdit = null
                 Toast.makeText(
                     context,
-                    "Updated '${generatedTasks.first().title}' across${generatedTasks.size} occurrences!",
+                    "Updated '${generatedTasks.first().title}' across ${generatedTasks.size} occurrences!",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            onBreakRecurrence = { keepTask, oldGroupId ->
+                allTasks.filter { it.recurringGroupId == oldGroupId && it.id != keepTask.id }.forEach { sibling ->
+                    NotificationHelper.cancelTaskAlarms(context, sibling.id)
+                    viewModel.dropTask(sibling.id)
+                }
+                viewModel.updateTask(keepTask)
+                val count = NotificationHelper.scheduleTaskDualAlarms(context, keepTask)
+                taskToEdit = null
+                Toast.makeText(
+                    context,
+                    "Removed duplicated tasks; kept '${keepTask.title}' ($count alarms set).",
                     Toast.LENGTH_SHORT
                 ).show()
             }
@@ -574,9 +593,7 @@ fun CalendarScreen(
     if (isNotificationSheetOpen) {
         NotificationSettingsSheet(
             tasks = filteredTasks,
-            onDismiss = { isNotificationSheetOpen = false },
-            onClearAllTasks = { viewModel.clearAllTasks() },
-            onDeduplicateTasks = { viewModel.deduplicateTasks() }
+            onDismiss = { isNotificationSheetOpen = false }
         )
     }
 }
